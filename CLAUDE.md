@@ -60,6 +60,8 @@ finder, R18 SOS, PDF export. Tables `bookings`, `reminders`, `checklist_items` a
 
 ## Known gaps to fix
 
+- An unsaved preview is lost if the trip screen or app is closed. Persist it.
+- A message read later is dated the day it is saved, not the day it was typed.
 - Parsing needs the 30 sample messages from T13.
 - Mark-paid on dues and splits needs a connection.
 - A bill that fails to parse stays in storage; add cleanup.

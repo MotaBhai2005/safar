@@ -100,7 +100,9 @@ serve(async (req, db, userId) => {
   );
   if (!res.ok) {
     console.error("gemini", res.status, await res.text());
-    return json({ error: "Could not read that right now. Locked PDFs are not supported yet." }, 502);
+    return res.status === 400
+      ? json({ error: "Could not read that file. Locked PDFs are not supported yet." }, 422)
+      : json({ error: "The reader is busy. Try again soon." }, 503);
   }
 
   const out = await res.json();

@@ -70,9 +70,10 @@ class _ChatState extends State<ChatScreen> {
         if (!mounted) return;
         setState(() => waiting = all.length);
         if (all.isEmpty) break;
-        final m = all.first;
-        // A bill waits until the open preview is saved; text can amend the preview.
-        if (draft != null && m.file != null) break;
+        // Bills wait until the open preview is saved; text can still amend it.
+        final ready = draft == null ? all : all.where((p) => p.file == null).toList();
+        if (ready.isEmpty) break;
+        final m = ready.first;
 
         String? path;
         try {
@@ -101,6 +102,11 @@ class _ChatState extends State<ChatScreen> {
           }
           if (m.file != null) unawaited(File(m.file!).delete().catchError((_) => File(m.file!)));
         } on ServerError catch (e) {
+          // Busy or over the limit: keep it for later. Bad input: drop it.
+          if (e.status == 429 || e.status >= 500) {
+            if (mounted) _say('${e.message} Your message is kept.');
+            break;
+          }
           await queue.remove(m.key);
           if (mounted) _say(e.message);
         } catch (e) {

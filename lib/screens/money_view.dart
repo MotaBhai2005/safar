@@ -83,7 +83,7 @@ class MoneyScreen extends StatelessWidget {
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: Text('${store.memberName(t.from)} pays ${store.memberName(t.to)} ${rupees(t.paise)}'),
-            trailing: Wrap(children: [
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
               if (store.members.any((m) => m['id'] == t.to && m['upi_id'] != null))
                 IconButton(
                   tooltip: 'Open UPI app',

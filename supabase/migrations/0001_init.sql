@@ -33,7 +33,7 @@ create table expenses (
   category text not null check (category in ('food','travel','stay','shopping','tickets','other')),
   amount_paise bigint not null check (amount_paise > 0),
   payer_id uuid not null,
-  spent_on date not null default current_date,
+  spent_on date not null default (now() at time zone 'Asia/Kolkata')::date,
   source text not null default 'chat' check (source in ('chat','photo','pdf')),
   file_path text,
   client_key text not null,
@@ -70,7 +70,7 @@ create table settlements (
   from_member uuid not null,
   to_member uuid not null,
   amount_paise bigint not null check (amount_paise > 0),
-  paid_on date not null default current_date,
+  paid_on date not null default (now() at time zone 'Asia/Kolkata')::date,
   foreign key (trip_id, from_member) references members (trip_id, id) on delete cascade,
   foreign key (trip_id, to_member) references members (trip_id, id) on delete cascade
 );
@@ -99,7 +99,7 @@ create table train_cache (
 );
 create table api_usage (
   user_id uuid not null references auth.users on delete cascade,
-  day date not null default current_date,
+  day date not null default (now() at time zone 'Asia/Kolkata')::date,
   calls int not null default 0,
   primary key (user_id, day)
 );

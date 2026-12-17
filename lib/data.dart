@@ -134,12 +134,13 @@ Future<Row> callFunction(String name, [Row? body]) async {
     return Map<String, dynamic>.from(res.data as Map);
   } on FunctionException catch (e) {
     final d = e.details;
-    throw ServerError(d is Map && d['error'] != null ? d['error'] : 'Request failed (${e.status}).');
+    throw ServerError(d is Map && d['error'] != null ? d['error'] : 'Request failed (${e.status}).', e.status);
   }
 }
 
 class ServerError implements Exception {
-  ServerError(this.message);
+  ServerError(this.message, this.status);
+  final int status;
   final String message;
   @override
   String toString() => message;
