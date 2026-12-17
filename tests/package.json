@@ -1,0 +1,6 @@
+{
+  "type": "module",
+  "private": true,
+  "scripts": { "test": "node --experimental-strip-types --test backend.test.mjs" },
+  "devDependencies": { "@electric-sql/pglite": "^0.3.0" }
+}
