@@ -28,6 +28,38 @@ int daysLeft(DateTime start, DateTime end, DateTime now) {
 int safePerDay(int budget, int committed, int days) =>
     committed >= budget ? 0 : (budget - committed) ~/ days;
 
+enum Budget { none, onTrack, low, over }
+
+/// "Low" means less than half the planned daily amount is left per day.
+Budget budgetStatus(int budget, int committed, DateTime start, DateTime end, DateTime now) {
+  if (budget == 0) return Budget.none;
+  if (committed > budget) return Budget.over;
+  final planned = budget ~/ daysLeft(start, end, start);
+  final perDay = safePerDay(budget, committed, daysLeft(start, end, now));
+  return perDay * 2 < planned ? Budget.low : Budget.onTrack;
+}
+
+const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+String shortDate(DateTime d) => '${d.day} ${_months[d.month - 1]}';
+
+String dayLabel(DateTime d, DateTime now) => switch (_day(now).difference(_day(d)).inDays) {
+      0 => 'Today',
+      1 => 'Yesterday',
+      _ => shortDate(d),
+    };
+
+/// "20 Dec to 24 Dec, starts in 3 days"
+String tripDates(DateTime start, DateTime end, DateTime now) {
+  final until = _day(start).difference(_day(now)).inDays;
+  final state = until > 0
+      ? 'starts in $until ${until == 1 ? 'day' : 'days'}'
+      : _day(now).isAfter(_day(end))
+          ? 'finished'
+          : 'day ${1 - until} of ${_day(end).difference(_day(start)).inDays + 1}';
+  return '${shortDate(start)} to ${shortDate(end)}, $state';
+}
+
 class Spend {
   const Spend(this.payer, this.paid, this.shares);
   final String payer;

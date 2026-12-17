@@ -25,7 +25,7 @@ Full requirements (R1-R19) and tasks (T01-T33) are in `docs/SPEC.md`.
 - `lib/money.dart`: all money maths, pure Dart. Change it only with a test.
 - `lib/data.dart`: Supabase access and the per-trip store.
 - `lib/queue.dart`: offline message queue.
-- `lib/screens/`: login, trips, home, chat, dues, money_view, train.
+- `lib/screens/`: login, trips, home, dashboard, chat, dues, money_view, train, group.
 - `supabase/migrations/`: schema, row security, `save_items` RPC.
 - `supabase/functions/`: `parse` (Gemini), `train` (RailRadar), `delete-account`.
 
@@ -40,9 +40,11 @@ Full requirements (R1-R19) and tasks (T01-T33) are in `docs/SPEC.md`.
 
 ## Design
 
-Indian railway station board: board yellow #F6C519, ink #14213D, platform grey #F4F6F8,
-signal red #B3261E for money owed, green #1F7A4D for settled. Barlow Condensed for amounts
-and headings, Hind for text. `StationBoard` is the only loud element; keep the rest quiet.
+Based on Rudra's mockup: pale blue background, white rounded `Panel` cards, navy
+"safe to spend" card first, blue #0F6BFF for actions, orange-red #B83A0E only for money
+owed or over budget. Plus Jakarta Sans. Tabs: Home, Money, Chat, Journey, Group.
+No grey lighter than #4A5878 for text. Label "Free to spend" means budget minus paid and
+unpaid. The mockup's photo art (temple, train) is not included; add only licensed assets.
 Copy is plain, sentence case, and buttons say what they do.
 
 ## Choices that differ from the spec

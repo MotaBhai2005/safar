@@ -20,7 +20,9 @@ class LoginScreen extends StatelessWidget {
   Widget build(BuildContext context) => Scaffold(
         body: SafeArea(
           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            const StationBoard(value: 'Safar', caption: 'Say what you spent. We keep the count.'),
+            const Icon(Icons.send_rounded, size: 56, color: C.blue),
+            Text('Travel Buddy', style: numerals(30)),
+            const Padding(padding: EdgeInsets.all(8), child: Text('Say what you spent. We keep the count.')),
             const SizedBox(height: 24),
             FilledButton(onPressed: () => _signIn(context), child: const Text('Continue with Google')),
           ]),

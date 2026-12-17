@@ -29,7 +29,7 @@ class Safar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'Safar',
+        title: 'Travel Buddy',
         theme: appTheme(),
         home: StreamBuilder<AuthState>(
           stream: Supabase.instance.client.auth.onAuthStateChange,

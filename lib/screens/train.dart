@@ -68,7 +68,7 @@ class _TrainState extends State<TrainScreen> {
                         label: Text('${h['halt_minutes']} min'),
                         // Five minutes or more is enough to buy food.
                         avatar: h['halt_minutes'] >= 5 ? const Icon(Icons.restaurant, size: 16) : null,
-                        backgroundColor: h['halt_minutes'] >= 5 ? C.board : null,
+                        backgroundColor: h['halt_minutes'] >= 5 ? C.sky : null,
                       ),
               ),
           ])),

@@ -12,10 +12,11 @@ import '../queue.dart';
 import '../theme.dart';
 
 class ChatScreen extends StatefulWidget {
-  const ChatScreen(this.store, {super.key});
+  const ChatScreen(this.store, {super.key, required this.onDraft});
   final TripStore store;
+  final ValueChanged<bool> onDraft; // tells Home a preview is waiting
   @override
-  State<ChatScreen> createState() => _ChatState();
+  State<ChatScreen> createState() => ChatScreenState();
 }
 
 /// A preview waiting for the user's OK. Nothing is saved before that.
@@ -26,7 +27,7 @@ class _Draft {
   List<Row> items;
 }
 
-class _ChatState extends State<ChatScreen> {
+class ChatScreenState extends State<ChatScreen> {
   late final queue = Queue(widget.store.trip.id);
   final input = TextEditingController();
   final log = <(bool mine, String text)>[];
@@ -95,6 +96,7 @@ class _ChatState extends State<ChatScreen> {
               if (draft == null) {
                 final source = path == null ? 'chat' : (path.endsWith('.pdf') ? 'pdf' : 'photo');
                 draft = _Draft(m.key, items, source, path);
+                widget.onDraft(true);
               } else {
                 draft!.items = items;
               }
@@ -137,7 +139,7 @@ class _ChatState extends State<ChatScreen> {
     try {
       await saveItems(widget.store.trip.id, d.key, d.items, d.source, d.filePath);
       if (!mounted) return;
-      setState(() => draft = null);
+      _setDraft(null);
       final due = d.items.fold<int>(0, (s, i) => s + (i['amount_paise'] - i['paid_paise'] as int));
       _say('Saved ${d.items.length} ${d.items.length == 1 ? 'item' : 'items'}'
           '${due > 0 ? ', ${rupees(due)} due later' : ''}.');
@@ -148,7 +150,14 @@ class _ChatState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _attach() async {
+  void send(String text) => _submit(text: text);
+
+  void _setDraft(_Draft? value) {
+    setState(() => draft = value);
+    widget.onDraft(value != null);
+  }
+
+  Future<void> attach() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
@@ -201,7 +210,7 @@ class _ChatState extends State<ChatScreen> {
             Row(mainAxisAlignment: MainAxisAlignment.end, children: [
               TextButton(
                   onPressed: () {
-                    setState(() => draft = null);
+                    _setDraft(null);
                     _drain();
                   },
                   child: const Text('Discard')),
@@ -228,7 +237,7 @@ class _ChatState extends State<ChatScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             constraints: const BoxConstraints(maxWidth: 300),
             decoration: BoxDecoration(
-                color: mine ? C.ink : Colors.white, borderRadius: BorderRadius.circular(12)),
+                color: mine ? C.blue : Colors.white, borderRadius: BorderRadius.circular(12)),
             child: Text(text, style: TextStyle(color: mine ? Colors.white : C.ink)),
           ),
         ),
@@ -245,7 +254,7 @@ class _ChatState extends State<ChatScreen> {
       Padding(
         padding: const EdgeInsets.fromLTRB(4, 0, 8, 8),
         child: Row(children: [
-          IconButton(tooltip: 'Add a bill', onPressed: _attach, icon: const Icon(Icons.attach_file)),
+          IconButton(tooltip: 'Add a bill', onPressed: attach, icon: const Icon(Icons.attach_file)),
           Expanded(child: TextField(controller: input, minLines: 1, maxLines: 4, maxLength: 4000,
               decoration: const InputDecoration(hintText: 'What did you spend?', counterText: ''))),
           const SizedBox(width: 8),
