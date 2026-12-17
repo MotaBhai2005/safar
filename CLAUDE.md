@@ -25,9 +25,10 @@ Full requirements (R1-R19) and tasks (T01-T33) are in `docs/SPEC.md`.
 - `lib/money.dart`: all money maths, pure Dart. Change it only with a test.
 - `lib/data.dart`: Supabase access and the per-trip store.
 - `lib/queue.dart`: offline message queue.
-- `lib/screens/`: login, trips, home, dashboard, chat, dues, money_view, train, group.
+- `lib/export.dart`: all-trips CSV and Excel export. `lib/importer.dart`: CSV and Excel import.
+- `lib/screens/`: login, trips, home, chat, dues, money_view, charts (ring and line, fl_chart), train.
 - `supabase/migrations/`: schema, row security, `save_items` RPC.
-- `supabase/functions/`: `parse` (Gemini), `train` (RailRadar), `delete-account`.
+- `supabase/functions/`: `parse` (Gemini), `train` (RailRadar), `geocode` (OpenStreetMap), `delete-account`.
 
 ## Rules
 
@@ -40,23 +41,70 @@ Full requirements (R1-R19) and tasks (T01-T33) are in `docs/SPEC.md`.
 
 ## Design
 
-Based on Rudra's mockup: pale blue background, white rounded `Panel` cards, navy
-"safe to spend" card first, blue #0F6BFF for actions, orange-red #B83A0E only for money
-owed or over budget. Plus Jakarta Sans. Tabs: Home, Money, Chat, Journey, Group.
-No grey lighter than #4A5878 for text. Label "Free to spend" means budget minus paid and
-unpaid. The mockup's photo art (temple, train) is not included; add only licensed assets.
+Indian railway station board: board yellow #F6C519, ink #14213D, platform grey #F4F6F8,
+signal red #B3261E for money owed, green #1F7A4D for settled. Barlow Condensed for amounts
+and headings, Hind for text. `StationBoard` is the only loud element; keep the rest quiet.
 Copy is plain, sentence case, and buttons say what they do.
 
 ## Choices that differ from the spec
 
+- Sign-in is email and password with email confirmation; Google sign-in is off for now.
+- RailRadar allows 500 calls a month: `train` caches 30 days and `take_quota` caps calls.
+- Spending before the trip (`spent_on` before the start date) counts against the budget and
+  is shown as "before the trip". The model gives `spent_on` or `before_trip`; `validate.ts` dates it.
 - One person records each trip; group members are names, not accounts (R9).
 - PDFs and photos go straight to Gemini. No on-phone PDF text extraction.
 - Password-protected PDFs are not handled yet (part of R5).
-- R2 trips have budget and dates, but no edit or delete screen yet.
+- R2 trips can be edited (name, budget, dates) and deleted from the trip list menu.
+- Each trip has a card colour (`trips.color`, 12 swatches in `tripColors`; text is ink or
+  white by contrast). Null is the default yellow.
+- Categories: six built in, plus the user's own (`categories` table, per account). Any
+  expense's category can be changed after saving or in the preview. Renaming or deleting an
+  own category moves its expenses (`rename_category`, `delete_category`). `parse` offers the
+  model the user's own categories too.
+- Entries on the Money tab are grouped: before the trip, each trip day, after the trip.
+- Day plans (`day_plans`): chat sets a plan per trip day ("day 1 travel 3000, day 3 trek,
+  day 4 rest"). The model gives an amount only when the message does, else an effort
+  (light/normal/heavy). `dayBudgets` in money.dart fixes the given amounts and shares the rest
+  of the budget (after spending before the trip) by weight 1:2:3. "Safe to spend today", the
+  pace line and the Day by day panel follow it; with no plan it is an even split.
+- Export: one trip as CSV (Money tab); all trips as Excel (Trips and All spending sheets) or
+  CSV from the trip list (`lib/export.dart`, `excel` package).
+- Import: CSV or .xlsx from the trip list (`lib/importer.dart`). Read on the phone, never sent
+  to the model. Trips matched by name or created from the file's dates (Safar's Trips sheet
+  gives dates and budgets). The save key is a hash of the file, so re-importing adds nothing.
+- Rides: expenses can carry mode, leg (going/return/local), from_place, to_place, train_no,
+  ride_start and ride_end (travel dates, apart from spent_on, the day paid). The Journey panel
+  on Home shows cards; a card opens RideScreen with a map. Trains use the `train` function
+  (RailRadar, 500 calls a month) only when a train card is opened, and the route is also kept
+  on the phone for 30 days. Other rides use `geocode` (OpenStreetMap Nominatim, cached 180 days
+  in `place_cache`, server only) and draw a dashed straight line, not the road.
+- R13 wake-me alarm (`lib/wake.dart` maths, `lib/alarm.dart`): set from a train's ride map.
+  Two ways to ring: an Android alarm-clock notification at timetable arrival minus the lead
+  (survives the app closing; a late train makes it ring early), and GPS in a geolocator
+  foreground service that rings when the station is about the lead away along the stored
+  route. No RailRadar calls. `showWhenLocked` is deliberately off: it would expose the app
+  on a locked phone.
+- Share to Safar: `MainActivity.kt` takes ACTION_SEND (images, PDF, text), copies the file to
+  the cache, and `lib/share_in.dart` hands it to the trip list, which asks which trip and
+  sends it to that trip's chat. `parse` has a rule for payment screenshots (failed or
+  refunded payments are not expenses). SMS reading is not used (Play policy).
+- Trip report (`tripReport`, `reportLines` in money.dart; `screens/report.dart`): on Home
+  once a trip ends, and in the trip menu. Shares as a PNG of the card or as text. A
+  notification at 8 PM on a trip's last day points to it.
+- R14 documents wallet (`lib/wallet.dart`, `screens/wallet.dart`): on the phone only, never
+  uploaded or sent to the model. Each file and the index are AES-256-GCM (`cryptography`)
+  with a key in the Android Keystore (`flutter_secure_storage`), in `noBackupFilesDir`.
+  Opens with fingerprint, face or screen lock (`local_auth`, so MainActivity is a
+  FlutterFragmentActivity); locks when the app goes to the background; FLAG_SECURE blocks
+  screenshots while open. PDFs are drawn by Android's PdfRenderer (decrypted to the cache
+  only while drawing). IDs cannot be shared out; tickets can (a plain copy in the cache,
+  removed next time the wallet opens). Deleting the account wipes it. LaunchTheme is not
+  AppCompat, which local_auth wants only on Android 8 and below.
 
 ## Not built yet
 
-R13 wake-me alarm, R14 ticket wallet, R15 booking reminders, R16 checklist, R17 nearby
+R15 booking reminders, R16 checklist, R17 nearby
 finder, R18 SOS, PDF export. Tables `bookings`, `reminders`, `checklist_items` and
 `profiles.emergency_contacts` exist for them.
 

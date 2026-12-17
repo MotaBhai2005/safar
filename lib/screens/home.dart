@@ -1,17 +1,20 @@
 import 'package:flutter/material.dart';
 
 import '../data.dart';
-import '../theme.dart';
+import '../share_in.dart';
 import 'chat.dart';
 import 'dashboard.dart';
 import 'dues.dart';
+import 'journey.dart';
 import 'group.dart';
 import 'money_view.dart';
-import 'train.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen(this.trip, {super.key});
+  const HomeScreen(this.trip, {super.key, this.shared});
   final Trip trip;
+
+  /// A payment screenshot, bill or text shared into Safar, to read in the chat.
+  final Shared? shared;
   @override
   State<HomeScreen> createState() => _HomeState();
 }
@@ -22,6 +25,22 @@ class _HomeState extends State<HomeScreen> {
   final chat = GlobalKey<ChatScreenState>();
   bool hasDraft = false;
   int tab = _home;
+
+  @override
+  void initState() {
+    super.initState();
+    final sh = widget.shared;
+    if (sh == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _go(_chat);
+      if (sh.file != null) {
+        chat.currentState?.sendFile(sh.file!);
+      } else if (sh.text != null) {
+        chat.currentState?.send(sh.text!);
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -77,7 +96,7 @@ class _HomeState extends State<HomeScreen> {
                     onDues: _openDues),
             MoneyScreen(store),
             ChatScreen(store, key: chat, onDraft: (v) => setState(() => hasDraft = v)),
-            const TrainScreen(),
+            store.loading ? const Center(child: CircularProgressIndicator()) : JourneyTab(store),
             GroupScreen(store),
           ]),
           bottomNavigationBar: NavigationBar(

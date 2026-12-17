@@ -25,8 +25,8 @@ class DuesScreen extends StatelessWidget {
               onPressed: () async {
                 try {
                   await store.markDuePaid(e);
-                } catch (_) {
-                  if (context.mounted) toast(context, 'Not updated. Check your connection.');
+                } catch (e) {
+                  if (context.mounted) toast(context, failMessage('Not updated', e));
                 }
               },
               child: const Text('Mark paid'),

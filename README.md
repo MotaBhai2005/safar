@@ -17,8 +17,12 @@ Chat-first travel expense tracker. Flutter (Android) and Supabase.
    supabase secrets set GEMINI_API_KEY=... RAILRADAR_API_KEY=...
    supabase functions deploy parse train delete-account
    ```
-6. In the Supabase dashboard, enable the Google provider (it needs a Google Cloud OAuth
-   client) and add `io.safar.app://login` to the redirect URLs.
+6. Sign-in is email and password. In the Supabase dashboard:
+   - Authentication > Providers > Email: on, "Confirm email" on, minimum password length 8.
+   - Authentication > URL Configuration: add `io.safar.app://login` to the redirect URLs
+     (confirmation and password reset links open the app through it).
+   - The built-in email sender allows only a few emails an hour. Add your own SMTP
+     (Authentication > Emails) before real users sign up.
 7. Copy `env.example.json` to `env.json`, fill it in, and run:
    `flutter run --dart-define-from-file=env.json`
 

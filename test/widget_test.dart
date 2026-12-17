@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safar/money.dart';
+import 'package:safar/theme.dart';
 
 void main() {
   test('rupees use Indian grouping', () {
@@ -31,5 +32,140 @@ void main() {
     expect(t.every((e) => e.to == 'a'), isTrue);
   });
 
+  test('trip status and which trip the board shows', () {
+    final s = DateTime(2026, 12, 20), e = DateTime(2026, 12, 24);
+    expect(tripStatus(s, e, DateTime(2026, 12, 19)), 'Starts tomorrow');
+    expect(tripStatus(s, e, DateTime(2026, 12, 17)), 'Starts in 3 days');
+    expect(tripStatus(s, e, DateTime(2026, 12, 20, 23, 59)), 'Day 1 of 5');
+    expect(tripStatus(s, e, DateTime(2026, 12, 25)), 'Finished');
+
+    final now = DateTime(2026, 12, 21);
+    final done = (DateTime(2026, 11, 1), DateTime(2026, 11, 5));
+    final soon = (DateTime(2026, 12, 28), DateTime(2026, 12, 30));
+    final sooner = (DateTime(2026, 12, 23), DateTime(2026, 12, 25));
+    final onNow = (DateTime(2026, 12, 19), DateTime(2026, 12, 22));
+    expect(boardIndex([done, soon, onNow], now), 2, reason: 'trip under way wins');
+    expect(boardIndex([done, soon, sooner], now), 2, reason: 'else the next to start');
+    expect(boardIndex([done], now), -1);
+    expect(boardIndex([], now), -1);
+  });
+
+  test('bought before the trip', () {
+    final start = DateTime(2026, 12, 20);
+    expect(beforeTrip(DateTime(2026, 12, 19, 23, 59), start), isTrue);
+    expect(beforeTrip(DateTime(2026, 12, 20), start), isFalse);
+    expect(beforeTrip(DateTime(2026, 12, 22), start), isFalse);
+  });
+
+  test('category totals keep a fixed order', () {
+    expect(categoryTotals([('food', 100), ('travel', 50), ('food', 20), ('snacks', 5)]),
+        [('travel', 50), ('food', 120), ('other', 5)]);
+  });
+
+  test('spending curve against budget pace', () {
+    final s = DateTime(2026, 12, 20), e = DateTime(2026, 12, 23); // 4 days
+    final c = spendCurve([
+      (DateTime(2026, 12, 2), 3000), // before the trip
+      (DateTime(2026, 12, 20), 500),
+      (DateTime(2026, 12, 21, 21), 200),
+    ], s, e, 8000, DateTime(2026, 12, 21, 8));
+    expect(c.length, 3, reason: 'before + 2 days so far');
+    // The pace starts at what was bought before; the other 5000 is shared over 4 days.
+    expect([c[0].day, c[0].soFar, c[0].pace], [null, 3000, 3000]);
+    expect([c[1].thatDay, c[1].soFar, c[1].pace], [500, 3500, 4250]);
+    expect([c[2].thatDay, c[2].soFar, c[2].pace], [200, 3700, 5500]);
+    // Before the trip: only the first point.
+    expect(spendCurve([], s, e, 8000, DateTime(2026, 12, 10)).length, 1);
+    // After the trip: every day, ending on the full budget.
+    expect(spendCurve([], s, e, 8000, DateTime(2027, 1, 5)).last.pace, 8000);
+  });
+
+  test('day budgets follow the plan and keep every paisa', () {
+    // No plan: an even split of what is left after buying before the trip.
+    expect(dayBudgets(10000, 1000, 3, {}), [3000, 3000, 3000]);
+    // Day 1 fixed, day 2 heavy, day 3 light, day 4 unplanned (normal): 6000 shared 3:1:2.
+    final plan = {1: const DayPlan(amount: 4000), 2: const DayPlan(weight: 3), 3: const DayPlan(weight: 1)};
+    expect(dayBudgets(10000, 0, 4, plan), [4000, 3000, 1000, 2000]);
+    // Rounding: 100 paise over 3 equal days.
+    final r = dayBudgets(100, 0, 3, {});
+    expect(r.fold<int>(0, (a, v) => a + v), 100);
+    expect(r.toSet(), {33, 34});
+    // Fixed days over the budget leave nothing for the rest, never less than zero.
+    expect(dayBudgets(5000, 0, 3, {1: const DayPlan(amount: 6000)}), [6000, 0, 0]);
+    // A plan beyond the last day is ignored.
+    expect(dayBudgets(900, 0, 3, {7: const DayPlan(amount: 500)}), [300, 300, 300]);
+    expect(dayBudgets(0, 0, 2, {}), [0, 0]);
+  });
+
+  test('safe today shares what is left by the plan', () {
+    expect(safeToday(10000, 1000, [3000, 3000, 3000]), 3000); // even
+    expect(safeToday(10000, 4000, [3000, 1000, 2000]), 3000); // heavy day today
+    expect(safeToday(10000, 4000, [1000, 3000, 2000]), 1000); // light day today
+    expect(safeToday(10000, 10000, [1000]), 0);
+    expect(safeToday(10000, 0, [0, 0]), 5000); // nothing planned: even split
+    expect(planStatus(10000, 4000, 1000, 3000), Budget.low);
+    expect(planStatus(10000, 4000, 3000, 3000), Budget.onTrack);
+    expect(dayOfTrip(DateTime(2026, 12, 17), DateTime(2026, 12, 27), DateTime(2026, 12, 19, 22)), 3);
+    expect(dayOfTrip(DateTime(2026, 12, 17), DateTime(2026, 12, 27), DateTime(2026, 12, 1)), 1);
+    expect(dayOfTrip(DateTime(2026, 12, 17), DateTime(2026, 12, 27), DateTime(2027, 1, 9)), 11);
+  });
+
+  test('trip day groups purchases', () {
+    final s = DateTime(2026, 12, 17), e = DateTime(2026, 12, 27);
+    expect(tripDay(DateTime(2026, 12, 2), s, e), (order: -1, label: 'Before the trip'));
+    expect(tripDay(DateTime(2026, 12, 16, 23, 59), s, e).label, 'Before the trip');
+    expect(tripDay(DateTime(2026, 12, 17), s, e), (order: 1, label: 'Day 1'));
+    expect(tripDay(DateTime(2026, 12, 27, 22), s, e), (order: 11, label: 'Day 11'));
+    expect(tripDay(DateTime(2026, 12, 28), s, e).label, 'After the trip');
+    // Across a month end.
+    expect(tripDay(DateTime(2027, 1, 2), DateTime(2026, 12, 30), DateTime(2027, 1, 5)).label, 'Day 4');
+  });
+
+  test('every trip card colour keeps its text readable', () {
+    for (final c in tripColors) {
+      expect(contrast(c.color, textOn(c.color)), greaterThanOrEqualTo(4.5), reason: c.name);
+      expect(tripColor(colorHex(c.color)), c.color, reason: c.name);
+    }
+    expect(tripColor(null), Board.yellow);
+    expect(tripColor('#XYZ'), Board.yellow);
+  });
+
+  test('own categories in totals and names', () {
+    final spends = [('food', 100), ('puja', 300), ('gone', 50), ('gifts', 200), ('other', 10)];
+    expect(categoryTotals(spends, ['gifts', 'puja']),
+        [('food', 100), ('gifts', 200), ('puja', 300), ('other', 60)]);
+    // Without them, they count as other.
+    expect(categoryTotals(spends), [('food', 100), ('other', 560)]);
+    expect(categoryName('  Puja   Items '), 'puja items');
+    expect(categoryName('x' * 30).length, 24);
+  });
+
   test('csv blocks formulas', () => expect(csvCell('=1+1'), '"\'=1+1"'));
+
+  test('trip report', () {
+    ReportEntry e(String l, String c, int rupee, int day, [String? mode]) =>
+        ReportEntry(label: l, category: c, paise: rupee * 100, day: DateTime(2026, 12, day), mode: mode);
+    final r = tripReport(2000000, DateTime(2026, 12, 17), DateTime(2026, 12, 27), [
+      e('Train 12801', 'travel', 1800, 17, 'train'),
+      e('camphor', 'other', 270, 16),
+      e('hotel', 'stay', 6000, 18),
+      e('dinner', 'food', 800, 18),
+      e('Auto', 'travel', 60, 19, 'auto'),
+      e('Bus', 'travel', 1200, 27, 'bus'),
+    ]);
+    expect([r.total, r.before, r.days, r.travel, r.perDay], [1013000, 27000, 11, 306000, 89636]);
+    expect(r.topDay, (DateTime(2026, 12, 18), 680000));
+    expect(r.topCategory, ('stay', 600000));
+    expect([r.dearestRide!.label, r.cheapestRide!.label], ['Train 12801', 'Auto']);
+    expect(reportLines(r), [
+      'You spent ₹10,130 of ₹20,000, ₹9,870 under budget.',
+      '₹270 of it was bought before the trip.',
+      'About ₹896 a day over 11 days.',
+      'Your most expensive day was 18 Dec, at ₹6,800.',
+      'Stay took the most: ₹6,000, 59% of the total.',
+      'Travel came to ₹3,060, 30%.',
+      'Dearest ride: Train 12801, ₹1,800. Cheapest: Auto, ₹60.',
+    ]);
+    expect(reportLines(tripReport(0, DateTime(2026, 1, 1), DateTime(2026, 1, 2), [])), ['Nothing was logged on this trip.']);
+  });
 }

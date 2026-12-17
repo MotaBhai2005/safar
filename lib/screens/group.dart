@@ -13,8 +13,8 @@ class GroupScreen extends StatelessWidget {
   Future<void> _guard(BuildContext context, Future<void> Function() action) async {
     try {
       await action();
-    } catch (_) {
-      if (context.mounted) toast(context, 'That did not work. Check your connection and try again.');
+    } catch (e) {
+      if (context.mounted) toast(context, failMessage('That did not work', e));
     }
   }
 

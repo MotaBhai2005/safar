@@ -1,6 +1,9 @@
 // Pure checks on the model's JSON. The model reads; this code does the maths.
 export const CATEGORIES = ["food", "travel", "stay", "shopping", "tickets", "other"];
 
+export const MODES = ["bus", "taxi", "auto", "train", "flight", "metro", "car", "bike", "boat", "other"];
+export const LEGS = ["going", "return", "local"];
+
 export interface Member { id: string; name: string }
 export interface Existing {
   id: string; label: string; amount_paise: number; spent_on: string;
@@ -13,15 +16,37 @@ export interface Item {
   amount_paise: number;
   paid_paise: number;
   due_date: string | null;
+  /** Day it was bought, when not today (e.g. tickets bought before the trip). */
+  spent_on?: string;
   payer_id?: string;
   split_ids?: string[];
   possible_duplicate?: string;
+  /** A ride: how, from where to where, and which part of the trip. */
+  mode?: string;
+  leg?: string;
+  from_place?: string;
+  to_place?: string;
+  train_no?: string;
+  /** When the ride happens (and arrives, over more than one day), if not the day bought. */
+  ride_start?: string;
+  ride_end?: string;
+}
+
+/** The part of the trip a ride belongs to, when the message does not say: rides before the
+ *  trip or on its first day are the journey there, rides on its last day the journey back. */
+export function guessLeg(spentOn: string, tripStart?: string, tripEnd?: string): string {
+  if (tripStart && spentOn <= tripStart) return "going";
+  if (tripEnd && spentOn >= tripEnd) return "return";
+  return "local";
 }
 
 const paise = (rupees: unknown): number | null =>
   typeof rupees === "number" && Number.isFinite(rupees) && rupees >= 0 && rupees <= 10_000_000
     ? Math.round(rupees * 100)
     : null;
+
+const addDays = (day: string, n: number) =>
+  new Date(Date.parse(day) + n * 86_400_000).toISOString().slice(0, 10);
 
 const isDate = (s: unknown): s is string =>
   typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) &&
@@ -32,7 +57,12 @@ export function validate(
   members: Member[],
   existing: Existing[],
   today: string,
+  tripStart?: string,
+  /** The traveller's own categories, offered alongside the built-in ones. */
+  ownCategories: string[] = [],
+  tripEnd?: string,
 ): { items: Item[]; questions: string[] } {
+  const allowed = new Set([...CATEGORIES, ...ownCategories]);
   const questions: string[] = Array.isArray(raw?.questions)
     ? raw.questions.filter((q: unknown) => typeof q === "string").slice(0, 5)
     : [];
@@ -59,12 +89,40 @@ export function validate(
     const item: Item = {
       action: update ? "update" : "add",
       label,
-      category: CATEGORIES.includes(r.category) ? r.category : "other",
+      category: typeof r.category === "string" && allowed.has(r.category.trim().toLowerCase())
+        ? r.category.trim().toLowerCase()
+        : "other",
       amount_paise: amount,
       paid_paise: paid,
       due_date: isDate(r.due_date) ? r.due_date : null,
     };
     if (update) item.expense_id = r.expense_id;
+
+    // A purchase date: never in the future, at most a year back. "Before the trip" with no
+    // date means the day before the trip starts (or today, if that is still earlier).
+    if (isDate(r.spent_on) && r.spent_on <= today && r.spent_on >= addDays(today, -366)) {
+      item.spent_on = r.spent_on;
+    } else if (r.before_trip === true && tripStart && isDate(tripStart)) {
+      const dayBefore = addDays(tripStart, -1);
+      item.spent_on = dayBefore < today ? dayBefore : today;
+    }
+
+    const place = (v: unknown) => typeof v === "string" && v.trim() ? v.trim().slice(0, 60) : undefined;
+    if (typeof r.mode === "string" && MODES.includes(r.mode)) {
+      item.mode = r.mode;
+      // Travel dates: within a year either side of today, arrival not before departure.
+      const near = (d: unknown) => isDate(d) && d >= addDays(today, -366) && d <= addDays(today, 366);
+      if (near(r.travel_date)) {
+        item.ride_start = r.travel_date;
+        if (near(r.arrive_date) && r.arrive_date > r.travel_date) item.ride_end = r.arrive_date;
+      }
+      item.leg = LEGS.includes(r.leg) ? r.leg : guessLeg(item.ride_start ?? item.spent_on ?? today, tripStart, tripEnd);
+      const from = place(r.from_place), to = place(r.to_place);
+      if (from) item.from_place = from;
+      if (to) item.to_place = to;
+      if (r.mode === "train" && /^\d{5}$/.test(String(r.train_no ?? ""))) item.train_no = String(r.train_no);
+      item.category = "travel";
+    }
 
     if (typeof r.payer === "string" && r.payer) {
       const id = byName.get(r.payer.toLowerCase());
@@ -79,7 +137,7 @@ export function validate(
     else if (!update) item.split_ids = members.map((m) => m.id);
 
     if (!update) {
-      const day = Date.parse(today);
+      const day = Date.parse(item.spent_on ?? today);
       const dup = existing.find((e) =>
         e.amount_paise === amount && Math.abs(Date.parse(e.spent_on) - day) <= 86_400_000
       );
@@ -88,4 +146,47 @@ export function validate(
     items.push(item);
   }
   return { items, questions };
+}
+
+export interface DayPlan {
+  day_no: number;
+  /** What the day may spend. Absent: the day shares what is left of the budget by weight. */
+  amount_paise?: number;
+  /** 1 light, 2 normal, 3 heavy. Absent: keep the saved weight (normal for a new day). */
+  weight?: number;
+  note: string;
+}
+
+const EFFORT: Record<string, number> = { light: 1, normal: 2, heavy: 3 };
+
+/** Checks the model's day plans against the trip's dates. Days come as a number or a date. */
+export function validatePlans(
+  raw: any,
+  tripStart: string,
+  tripEnd: string,
+): { plans: DayPlan[]; questions: string[] } {
+  const plans = new Map<number, DayPlan>();
+  const questions: string[] = [];
+  if (!isDate(tripStart) || !isDate(tripEnd)) return { plans: [], questions };
+  const days = Math.round((Date.parse(tripEnd) - Date.parse(tripStart)) / 86_400_000) + 1;
+  for (const p of Array.isArray(raw?.day_plans) ? raw.day_plans.slice(0, 400) : []) {
+    let day = Number.isInteger(p?.day) ? p.day : NaN;
+    if (isDate(p?.date)) day = Math.round((Date.parse(p.date) - Date.parse(tripStart)) / 86_400_000) + 1;
+    if (!(day >= 1 && day <= days)) {
+      questions.push(`The trip has ${days} days. Which day did you mean for "${String(p?.note ?? "").slice(0, 40)}"?`);
+      continue;
+    }
+    const plan: DayPlan = { day_no: day, note: typeof p?.note === "string" ? p.note.trim().slice(0, 120) : "" };
+    if (p?.estimate_rupees !== undefined && p?.estimate_rupees !== null) {
+      const amount = paise(p.estimate_rupees);
+      if (amount === null) {
+        questions.push(`How much do you expect to spend on day ${day}?`);
+        continue;
+      }
+      plan.amount_paise = amount;
+    }
+    if (typeof p?.effort === "string" && EFFORT[p.effort]) plan.weight = EFFORT[p.effort];
+    plans.set(day, plan); // a later mention of the same day wins
+  }
+  return { plans: [...plans.values()].sort((a, b) => a.day_no - b.day_no), questions };
 }

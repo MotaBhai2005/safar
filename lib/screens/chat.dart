@@ -10,6 +10,8 @@ import '../data.dart';
 import '../money.dart';
 import '../queue.dart';
 import '../theme.dart';
+import 'categories.dart';
+import 'journey.dart';
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen(this.store, {super.key, required this.onDraft});
@@ -20,18 +22,23 @@ class ChatScreen extends StatefulWidget {
 }
 
 /// A preview waiting for the user's OK. Nothing is saved before that.
-class _Draft {
-  _Draft(this.key, this.items, this.source, this.filePath);
+class Draft {
+  Draft(this.key, this.items, this.source, this.filePath, [this.plans = const []]);
   final String key, source;
   final String? filePath;
-  List<Row> items;
+  List<Json> items;
+
+  /// Changed trip days, as validated by the server: day_no, note, and maybe amount_paise, weight.
+  List<Json> plans;
 }
+
+const _effort = ['', 'light', 'normal', 'heavy'];
 
 class ChatScreenState extends State<ChatScreen> {
   late final queue = Queue(widget.store.trip.id);
   final input = TextEditingController();
   final log = <(bool mine, String text)>[];
-  _Draft? draft;
+  Draft? draft;
   bool busy = false;
   int waiting = 0;
   StreamSubscription? net;
@@ -84,21 +91,37 @@ class ChatScreenState extends State<ChatScreen> {
             if (m.text != null) 'text': m.text,
             if (path != null) 'file_path': path,
             if (draft != null) 'draft': [for (final i in draft!.items) _forModel(i)],
+            if (draft != null && draft!.plans.isNotEmpty)
+              'draft_plans': [
+                for (final p in draft!.plans)
+                  {
+                    'day': p['day_no'],
+                    'note': p['note'],
+                    if (p['weight'] != null) 'effort': _effort[p['weight']],
+                    if (p['amount_paise'] != null) 'estimate_rupees': p['amount_paise'] / 100,
+                  },
+              ],
           });
           if (!mounted) return;
           await queue.remove(m.key);
           final items = (res['items'] as List).map((e) => Map<String, dynamic>.from(e)).toList();
+          final plans = ((res['day_plans'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e)).toList();
           for (final q in res['questions'] as List) {
             _say(q);
           }
-          if (items.isNotEmpty) {
+          if (items.isNotEmpty || plans.isNotEmpty) {
             setState(() {
               if (draft == null) {
                 final source = path == null ? 'chat' : (path.endsWith('.pdf') ? 'pdf' : 'photo');
-                draft = _Draft(m.key, items, source, path);
+                draft = Draft(m.key, items, source, path, plans);
                 widget.onDraft(true);
               } else {
-                draft!.items = items;
+                // An amendment returns the whole draft; days it does not mention stay.
+                if (items.isNotEmpty) draft!.items = items;
+                draft!.plans = [
+                  ...draft!.plans.where((p) => !plans.any((n) => n['day_no'] == p['day_no'])),
+                  ...plans,
+                ]..sort((a, b) => (a['day_no'] as int).compareTo(b['day_no'] as int));
               }
             });
           }
@@ -122,37 +145,51 @@ class ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Row _forModel(Row i) => {
+  Json _forModel(Json i) => {
         if (i['expense_id'] != null) 'expense_id': i['expense_id'],
         'label': i['label'],
         'category': i['category'],
         'total_rupees': i['amount_paise'] / 100,
         'paid_rupees': i['paid_paise'] / 100,
         if (i['due_date'] != null) 'due_date': i['due_date'],
+        if (i['spent_on'] != null) 'spent_on': i['spent_on'],
         if (i['payer_id'] != null) 'payer': widget.store.memberName(i['payer_id']),
         if (i['split_ids'] != null)
           'split_between': [for (final id in i['split_ids']) widget.store.memberName(id)],
+        for (final k in ['mode', 'leg', 'from_place', 'to_place', 'train_no'])
+          if (i[k] != null) k: i[k],
+        if (i['ride_start'] != null) 'travel_date': i['ride_start'],
+        if (i['ride_end'] != null) 'arrive_date': i['ride_end'],
       };
 
   Future<void> _save() async {
     final d = draft!;
     try {
-      await saveItems(widget.store.trip.id, d.key, d.items, d.source, d.filePath);
+      if (d.items.isNotEmpty) await saveItems(widget.store.trip.id, d.key, d.items, d.source, d.filePath);
+      // Saved once; a retry after a failure here does not add the items again (same key).
+      if (d.plans.isNotEmpty) await widget.store.savePlans(d.plans);
       if (!mounted) return;
       _setDraft(null);
-      final due = d.items.fold<int>(0, (s, i) => s + (i['amount_paise'] - i['paid_paise'] as int));
-      _say('Saved ${d.items.length} ${d.items.length == 1 ? 'item' : 'items'}'
-          '${due > 0 ? ', ${rupees(due)} due later' : ''}.');
+      final due = d.items.fold<int>(0, (s, i) => s + ((i['amount_paise'] as int) - (i['paid_paise'] as int)));
+      final n = d.plans.length;
+      _say([
+        if (d.items.isNotEmpty)
+          'Saved ${d.items.length} ${d.items.length == 1 ? 'item' : 'items'}${due > 0 ? ', ${rupees(due)} due later' : ''}.',
+        if (n > 0) 'Plan saved for $n ${n == 1 ? 'day' : 'days'}.',
+      ].join(' '));
       await widget.store.load();
       await _drain();
     } catch (e) {
-      if (mounted) toast(context, 'Not saved. Check your connection and tap Save again.');
+      if (mounted) toast(context, failMessage('Not saved. Tap Save again', e));
     }
   }
 
   void send(String text) => _submit(text: text);
 
-  void _setDraft(_Draft? value) {
+  /// A bill or payment screenshot shared into Safar from another app.
+  void sendFile(String path) => _submit(file: path);
+
+  void _setDraft(Draft? value) {
     setState(() => draft = value);
     widget.onDraft(value != null);
   }
@@ -174,8 +211,8 @@ class ChatScreenState extends State<ChatScreen> {
     if (choice == null) return;
     String? path;
     if (choice == 'pdf') {
-      final r = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['pdf']);
-      path = r?.files.single.path;
+      final f = await FilePicker.pickFile(type: FileType.custom, allowedExtensions: ['pdf']);
+      path = f?.path;
     } else {
       final x = await ImagePicker().pickImage(
           source: choice == 'camera' ? ImageSource.camera : ImageSource.gallery,
@@ -190,16 +227,47 @@ class ChatScreenState extends State<ChatScreen> {
     await _submit(file: path);
   }
 
-  Widget _preview(_Draft d) => Card(
+  Widget _preview(Draft d) => Card(
         margin: const EdgeInsets.symmetric(vertical: 8),
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             for (final i in d.items) ...[
               Row(children: [
-                Expanded(child: Text('${i['action'] == 'update' ? 'Change: ' : ''}${i['label']} (${i['category']})')),
+                Expanded(child: Text('${i['action'] == 'update' ? 'Change: ' : ''}${i['label']}')),
                 Text(rupees(i['amount_paise']), style: numerals(20)),
               ]),
+              // The category can be changed before saving.
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  avatar: Icon(categoryStyle(i['category']).$1, size: 16),
+                  label: Text('${i['category']}'),
+                  tooltip: 'Change category',
+                  onPressed: () async {
+                    final n = await pickCategory(context, widget.store, i['label'], i['category']);
+                    if (n != null && mounted) {
+                      i['category'] = n;
+                      _setDraft(d);
+                    }
+                  },
+                ),
+              ),
+              if (i['mode'] != null)
+                Row(children: [
+                  Icon(modeIcon(i['mode']), size: 18, color: C.blue),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text('${rideTitle(i)}, ${rideDates(i)}, ${(legs[i['leg']] ?? '').toLowerCase()}',
+                        style: const TextStyle(color: C.muted)),
+                  ),
+                ]),
+              if (i['spent_on'] != null)
+                Text(
+                    'Bought ${shortDate(DateTime.parse(i['spent_on']))}'
+                    '${widget.store.isBeforeTrip(i) ? ', before the trip. Comes off the budget.' : ''}',
+                    style: const TextStyle(color: C.muted)),
               if (i['paid_paise'] < i['amount_paise'])
                 Text('Paid ${rupees(i['paid_paise'])}, ${rupees(i['amount_paise'] - i['paid_paise'])} due ${i['due_date'] ?? 'later'}',
                     style: const TextStyle(color: C.signal)),
@@ -207,6 +275,7 @@ class ChatScreenState extends State<ChatScreen> {
                 Text('Looks like "${i['possible_duplicate']}" already saved. Discard if it is the same.',
                     style: const TextStyle(color: C.signal)),
             ],
+            if (d.plans.isNotEmpty) ..._planPreview(d),
             Row(mainAxisAlignment: MainAxisAlignment.end, children: [
               TextButton(
                   onPressed: () {
@@ -220,13 +289,49 @@ class ChatScreenState extends State<ChatScreen> {
         ),
       );
 
+  /// The changed days, each with what it gets once saved.
+  List<Widget> _planPreview(Draft d) {
+    final s = widget.store;
+    final merged = s.withChanges(d.plans);
+    final budgets = dayBudgets(s.trip.budget, s.totalBefore, s.tripDays, merged);
+    return [
+      if (d.items.isNotEmpty) const Divider(height: 20),
+      Text('Day plan', style: numerals(16)),
+      for (final p in d.plans)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Day ${p['day_no']}, ${shortDate(s.trip.start.add(Duration(days: p['day_no'] - 1)))}',
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                if (merged[p['day_no']]!.note.isNotEmpty) Text(merged[p['day_no']]!.note),
+                if (merged[p['day_no']]!.amount == null)
+                  Text('${_effort[merged[p['day_no']]!.weight]} day, shares the rest of the budget',
+                      style: const TextStyle(color: C.muted, fontSize: 13)),
+              ]),
+            ),
+            Text('${merged[p['day_no']]!.amount == null ? 'about ' : ''}${rupees(budgets[p['day_no'] - 1])}',
+                style: numerals(16)),
+          ]),
+        ),
+      if (s.trip.budget == 0)
+        const Padding(
+          padding: EdgeInsets.only(top: 6),
+          child: Text('Set a budget for the trip to share it across days.', style: TextStyle(color: C.muted)),
+        ),
+      const SizedBox(height: 8),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final rows = <Widget>[
       if (log.isEmpty && draft == null)
         const Padding(
           padding: EdgeInsets.all(24),
-          child: Text('Type it all at once:\n"chai 20, auto 150, hotel 2000 paid 500, rest Sunday"',
+          child: Text('Type it all at once:\n"chai 20, auto 150, hotel 2000 paid 500, rest Sunday"\n\n'
+              'Or plan your days:\n"day 1 travel to Dehradun 3000, day 3 trek, day 4 rest"',
               textAlign: TextAlign.center),
         ),
       for (final (mine, text) in log)
