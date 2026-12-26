@@ -14,13 +14,14 @@ async function database() {
   const db = new PGlite();
   // Minimal stand-ins for what Supabase provides.
   await db.exec(`
-    create role authenticated; create schema auth; create schema storage;
+    create role authenticated; create role anon; create role service_role;
+    create schema auth; create schema storage;
     create table auth.users (id uuid primary key);
     create function auth.uid() returns uuid language sql stable as
       $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
     create table storage.buckets (id text primary key, name text, public boolean,
       file_size_limit bigint, allowed_mime_types text[]);
-    create table storage.objects (bucket_id text, name text);
+    create table storage.objects (bucket_id text, name text, created_at timestamptz default now());
     create function storage.foldername(n text) returns text[] language sql as $$ select string_to_array(n,'/') $$;
     alter default privileges in schema public grant all on tables to authenticated;
     grant usage on schema public, auth to authenticated;
@@ -36,6 +37,8 @@ async function database() {
   await db.exec(sql("0008_rides_and_import.sql"));
   await db.exec(sql("0009_manual_money.sql"));
   await db.exec(sql("0010_money_from_chat.sql"));
+  await db.exec(sql("0011_orphan_bills.sql"));
+  // 0012 schedules the cleanup with pg_cron, pg_net and Vault, which PGlite does not have.
   return db;
 }
 const as = (db, uid) => db.exec(`reset role; set test.uid = '${uid}'; set role authenticated`);
@@ -524,4 +527,26 @@ test("save_money: saved once per key, owner only", async () => {
   await as(db, B);
   await assert.rejects(save("k3"), /not your trip/);
   assert.equal((await db.query(`select * from settlements`)).rows.length, 0);
+});
+
+test("orphan_bills: only old bills no expense points at, service role only", async () => {
+  const db = await database();
+  await as(db, A);
+  const trip = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Puri','2026-12-20','2026-12-23') returning id`,
+  )).rows[0].id;
+  await db.query(`select save_items($1,'k',$2::jsonb,'photo',$3)`, [trip, JSON.stringify([
+    { action: "add", label: "hotel", category: "stay", amount_paise: 200000 },
+  ]), `${A}/saved.jpg`]);
+  await db.exec(`reset role;
+    insert into storage.objects (bucket_id, name, created_at) values
+      ('bills', '${A}/saved.jpg', now() - interval '30 days'),
+      ('bills', '${A}/never-saved.jpg', now() - interval '8 days'),
+      ('bills', '${A}/preview-open.jpg', now() - interval '12 hours'),
+      ('other', '${A}/not-a-bill.jpg', now() - interval '30 days');`);
+  await assert.rejects(as(db, A).then(() => db.query(`select * from orphan_bills(7)`)), /permission denied/);
+  await db.exec(`reset role; set role service_role`);
+  const rows = (await db.query(`select * from orphan_bills(7)`)).rows;
+  assert.deepEqual(rows.map((r) => r.name), [`${A}/never-saved.jpg`]);
+  assert.equal((await db.query(`select * from orphan_bills(0)`)).rows.length, 1); // never under a day
 });
