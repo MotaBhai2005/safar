@@ -28,7 +28,8 @@ Full requirements (R1-R19) and tasks (T01-T33) are in `docs/SPEC.md`.
 - `lib/export.dart`: all-trips CSV and Excel export. `lib/importer.dart`: CSV and Excel import.
 - `lib/screens/`: login, trips, home, chat, dues, money_view, charts (ring and line, fl_chart), train.
 - `supabase/migrations/`: schema, row security, `save_items` RPC.
-- `supabase/functions/`: `parse` (Gemini), `train` (RailRadar), `geocode` (OpenStreetMap), `delete-account`.
+- `supabase/functions/`: `parse` (Gemini), `train` (RailRadar), `geocode` (OpenStreetMap), `delete-account`,
+  `cleanup-bills` (nightly, pg_cron, shared secret; no JWT).
 
 ## Rules
 
@@ -110,6 +111,9 @@ Copy is plain, sentence case, and buttons say what they do.
 - Carry-forward (`rollingBudgets`): days before today keep their plan; the budget left after
   spending before the trip and on those days is shared from today on by the plan. "Safe to
   spend today" is today's share less today's spending.
+- Unsaved bills: chat removes a bill's upload when it gives no preview, fails, or is
+  discarded. Nightly, `cleanup-bills` removes any bill no expense points at after 7 days
+  (`orphan_bills`), for uploads the phone could not delete.
 - Chat tasks: `parse` returns items (new, or a SAVED entry by expense_id, including paying off
   its due), `money` between people (gave, owes, paid_back; `validateMoney`, saved by
   `save_money` with the preview's key), day_plans, or only questions. It gets the last 8 chat
@@ -129,5 +133,3 @@ finder, R18 SOS, PDF export. Tables `bookings`, `reminders`, `checklist_items` a
 - A message read later is dated the day it is saved, not the day it was typed.
 - Parsing needs the 30 sample messages from T13.
 - Mark-paid on dues and splits needs a connection.
-- Chat removes a bill's upload when it gives no preview, fails, or is discarded. One uploaded
-  just before the connection drops can still stay in storage.
