@@ -23,14 +23,18 @@ class ChatScreen extends StatefulWidget {
 
 /// A preview waiting for the user's OK. Nothing is saved before that.
 class Draft {
-  Draft(this.key, this.items, this.source, this.filePath, [this.plans = const []]);
+  Draft(this.key, this.items, this.source, this.filePath, [this.plans = const [], this.money = const []]);
   final String key, source;
   final String? filePath;
   List<Json> items;
 
   /// Changed trip days, as validated by the server: day_no, note, and maybe amount_paise, weight.
   List<Json> plans;
+
+  /// Money between people: from_member, to_member, amount_paise, kind, note.
+  List<Json> money;
 }
+
 
 const _effort = ['', 'light', 'normal', 'heavy'];
 
@@ -91,6 +95,10 @@ class ChatScreenState extends State<ChatScreen> {
             if (m.text != null) 'text': m.text,
             if (path != null) 'file_path': path,
             if (draft != null) 'draft': [for (final i in draft!.items) _forModel(i)],
+            if (draft != null && draft!.money.isNotEmpty)
+              'draft_money': [for (final x in draft!.money) _moneyForModel(x)],
+            // The chat before this message, so "that one" and "same for Kiran" make sense.
+            'history': [for (final (mine, t) in _before(m.text)) {'mine': mine, 'text': t}],
             if (draft != null && draft!.plans.isNotEmpty)
               'draft_plans': [
                 for (final p in draft!.plans)
@@ -106,18 +114,20 @@ class ChatScreenState extends State<ChatScreen> {
           await queue.remove(m.key);
           final items = (res['items'] as List).map((e) => Map<String, dynamic>.from(e)).toList();
           final plans = ((res['day_plans'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e)).toList();
+          final money = ((res['money'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e)).toList();
           for (final q in res['questions'] as List) {
             _say(q);
           }
-          if (items.isNotEmpty || plans.isNotEmpty) {
+          if (items.isNotEmpty || plans.isNotEmpty || money.isNotEmpty) {
             setState(() {
               if (draft == null) {
                 final source = path == null ? 'chat' : (path.endsWith('.pdf') ? 'pdf' : 'photo');
-                draft = Draft(m.key, items, source, path, plans);
+                draft = Draft(m.key, items, source, path, plans, money);
                 widget.onDraft(true);
               } else {
                 // An amendment returns the whole draft; days it does not mention stay.
                 if (items.isNotEmpty) draft!.items = items;
+                if (money.isNotEmpty) draft!.money = money;
                 draft!.plans = [
                   ...draft!.plans.where((p) => !plans.any((n) => n['day_no'] == p['day_no'])),
                   ...plans,
@@ -145,6 +155,26 @@ class ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  /// Up to eight chat lines before the message [text], oldest first.
+  List<(bool, String)> _before(String? text) {
+    var end = log.length;
+    final i = text == null ? -1 : log.lastIndexWhere((l) => l.$1 && l.$2 == text);
+    if (i >= 0) end = i;
+    return log.sublist(end > 8 ? end - 8 : 0, end);
+  }
+
+  Json _moneyForModel(Json x) {
+    final from = widget.store.memberName(x['from_member']), to = widget.store.memberName(x['to_member']);
+    return {
+      'kind': x['kind'] == 'settle' ? 'paid_back' : x['kind'],
+      // validate.ts stores "who owes whom" with whom first; turn it back.
+      'who': x['kind'] == 'owes' ? to : from,
+      'whom': x['kind'] == 'owes' ? from : to,
+      'amount_rupees': x['amount_paise'] / 100,
+      if (x['note'] != null) 'note': x['note'],
+    };
+  }
+
   Json _forModel(Json i) => {
         if (i['expense_id'] != null) 'expense_id': i['expense_id'],
         'label': i['label'],
@@ -167,6 +197,7 @@ class ChatScreenState extends State<ChatScreen> {
     try {
       if (d.items.isNotEmpty) await saveItems(widget.store.trip.id, d.key, d.items, d.source, d.filePath);
       // Saved once; a retry after a failure here does not add the items again (same key).
+      if (d.money.isNotEmpty) await saveMoney(widget.store.trip.id, d.key, d.money);
       if (d.plans.isNotEmpty) await widget.store.savePlans(d.plans);
       if (!mounted) return;
       _setDraft(null);
@@ -175,6 +206,7 @@ class ChatScreenState extends State<ChatScreen> {
       _say([
         if (d.items.isNotEmpty)
           'Saved ${d.items.length} ${d.items.length == 1 ? 'item' : 'items'}${due > 0 ? ', ${rupees(due)} due later' : ''}.',
+        if (d.money.isNotEmpty) 'Recorded ${d.money.length} money ${d.money.length == 1 ? 'entry' : 'entries'} in Group.',
         if (n > 0) 'Plan saved for $n ${n == 1 ? 'day' : 'days'}.',
       ].join(' '));
       await widget.store.load();
@@ -274,6 +306,19 @@ class ChatScreenState extends State<ChatScreen> {
               if (i['possible_duplicate'] != null)
                 Text('Looks like "${i['possible_duplicate']}" already saved. Discard if it is the same.',
                     style: const TextStyle(color: C.signal)),
+            ],
+            if (d.money.isNotEmpty) ...[
+              if (d.items.isNotEmpty) const Divider(height: 20),
+              Text('Money between people', style: numerals(16)),
+              for (final x in d.money)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Row(children: [
+                    Expanded(child: Text(moneyLine(x, widget.store.memberName))),
+                    Text(rupees(x['amount_paise']), style: numerals(16)),
+                  ]),
+                ),
+              const SizedBox(height: 8),
             ],
             if (d.plans.isNotEmpty) ..._planPreview(d),
             Row(mainAxisAlignment: MainAxisAlignment.end, children: [

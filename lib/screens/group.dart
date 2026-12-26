@@ -104,15 +104,7 @@ class GroupScreen extends StatelessWidget {
     await _guard(context, () => store.addMoney(kind, from, to, parseAmount(amount.text)!, note.text));
   }
 
-  String _describe(Json s) {
-    final from = store.memberName(s['from_member']), to = store.memberName(s['to_member']);
-    final what = switch (s['kind']) {
-      'owes' => '$to owes $from',
-      'gave' => '$from gave $to',
-      _ => '$from paid $to back',
-    };
-    return s['note'] == null ? what : '$what, ${s['note']}';
-  }
+  String _describe(Json s) => moneyLine(s, store.memberName);
 
   @override
   Widget build(BuildContext context) {

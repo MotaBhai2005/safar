@@ -61,9 +61,14 @@ export function validate(
   /** The traveller's own categories, offered alongside the built-in ones. */
   ownCategories: string[] = [],
   tripEnd?: string,
-  /** The member who records the trip ("Me"). */
-  meId?: string,
+  opts: {
+    /** The member who records the trip ("Me"). */
+    meId?: string;
+    /** How the traveller filed things before, by label in lower case: the same label keeps its category. */
+    past?: Record<string, string>;
+  } = {},
 ): { items: Item[]; questions: string[] } {
+  const { meId, past = {} } = opts;
   const allowed = new Set([...CATEGORIES, ...ownCategories]);
   const questions: string[] = Array.isArray(raw?.questions)
     ? raw.questions.filter((q: unknown) => typeof q === "string").slice(0, 5)
@@ -99,6 +104,9 @@ export function validate(
       due_date: isDate(r.due_date) ? r.due_date : null,
     };
     if (update) item.expense_id = r.expense_id;
+    // Consistency: a label filed before keeps that category on a new entry, if it still exists.
+    const before = past[label.toLowerCase()];
+    if (!update && before && allowed.has(before)) item.category = before;
 
     // A purchase date: never in the future, at most a year back. "Before the trip" with no
     // date means the day before the trip starts (or today, if that is still earlier).
@@ -194,4 +202,51 @@ export function validatePlans(
     plans.set(day, plan); // a later mention of the same day wins
   }
   return { plans: [...plans.values()].sort((a, b) => a.day_no - b.day_no), questions };
+}
+
+export interface Money {
+  from_member: string;
+  to_member: string;
+  amount_paise: number;
+  /** settle: from paid to back. gave: from gave or lent to. owes: to owes from. */
+  kind: "settle" | "gave" | "owes";
+  note?: string;
+}
+
+/** Money between people from the model: {kind: gave|owes|paid_back, who, whom, amount_rupees}.
+ *  "who gave whom", "who owes whom", "who paid whom back". Names must be trip members. */
+export function validateMoney(raw: any, members: Member[], meId?: string): { money: Money[]; questions: string[] } {
+  const money: Money[] = [];
+  const questions: string[] = [];
+  const byName = new Map(members.map((m) => [m.name.toLowerCase(), m.id]));
+  const id = (n: unknown) => {
+    const s = String(n ?? "").trim().toLowerCase();
+    return (s === "i" || s === "me") && meId ? meId : byName.get(s);
+  };
+  for (const r of Array.isArray(raw?.money) ? raw.money.slice(0, 20) : []) {
+    const who = id(r?.who), whom = id(r?.whom);
+    const amount = paise(r?.amount_rupees);
+    const names = `${r?.who ?? "someone"} and ${r?.whom ?? "someone"}`;
+    if (!who || !whom) {
+      const missing = [r?.who, r?.whom].filter((n) => n && !id(n)).join(" and ");
+      questions.push(missing ? `${missing} is not in this trip. Add them in Group, then resend.` : `Who was the money between?`);
+      continue;
+    }
+    if (who === whom) {
+      questions.push(`Who was the other person in the money between ${names}?`);
+      continue;
+    }
+    if (!amount) {
+      questions.push(`How much was the money between ${names}?`);
+      continue;
+    }
+    const note = typeof r?.note === "string" && r.note.trim() ? r.note.trim().slice(0, 80) : undefined;
+    const base = { amount_paise: amount, ...(note ? { note } : {}) };
+    if (r?.kind === "gave") money.push({ ...base, kind: "gave", from_member: who, to_member: whom });
+    else if (r?.kind === "paid_back") money.push({ ...base, kind: "settle", from_member: who, to_member: whom });
+    // "who owes whom": whom is owed, so it is as if whom had given who the money.
+    else if (r?.kind === "owes") money.push({ ...base, kind: "owes", from_member: whom, to_member: who });
+    else questions.push(`Was that money given, owed or paid back?`);
+  }
+  return { money, questions };
 }

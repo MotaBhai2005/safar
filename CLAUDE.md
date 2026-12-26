@@ -110,6 +110,12 @@ Copy is plain, sentence case, and buttons say what they do.
 - Carry-forward (`rollingBudgets`): days before today keep their plan; the budget left after
   spending before the trip and on those days is shared from today on by the plan. "Safe to
   spend today" is today's share less today's spending.
+- Chat tasks: `parse` returns items (new, or a SAVED entry by expense_id, including paying off
+  its due), `money` between people (gave, owes, paid_back; `validateMoney`, saved by
+  `save_money` with the preview's key), day_plans, or only questions. It gets the last 8 chat
+  lines as HISTORY to resolve "that one", never as a source of items, and PAST: the traveller's
+  last 60 labels and categories across trips. A new entry whose label was filed before keeps
+  that category (`validate.ts`), so categories stay the same across trips.
 
 ## Not built yet
 

@@ -410,3 +410,15 @@ List<String> reportLines(TripReport r) {
               'Cheapest: ${r.cheapestRide!.label}, ${rupees(r.cheapestRide!.paise)}.',
   ];
 }
+
+/// One money record in words: "Me gave Kiran", "Kiran owes Me" or "Kiran paid Me back",
+/// then its note. [m] has from_member, to_member, kind and note, as in `settlements`.
+String moneyLine(Map m, String Function(String id) name) {
+  final from = name(m['from_member']), to = name(m['to_member']);
+  final what = switch (m['kind']) {
+    'owes' => '$to owes $from',
+    'gave' => '$from gave $to',
+    _ => '$from paid $to back',
+  };
+  return m['note'] == null ? what : '$what, ${m['note']}';
+}

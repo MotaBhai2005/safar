@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { validate, validatePlans } from "../supabase/functions/_shared/validate.ts";
+import { validate, validateMoney, validatePlans } from "../supabase/functions/_shared/validate.ts";
 import { toHalts } from "../supabase/functions/_shared/train.ts";
 
 const sql = (f) => readFileSync(new URL(`../supabase/migrations/${f}`, import.meta.url), "utf8");
@@ -35,6 +35,7 @@ async function database() {
   await db.exec(sql("0007_day_plans.sql"));
   await db.exec(sql("0008_rides_and_import.sql"));
   await db.exec(sql("0009_manual_money.sql"));
+  await db.exec(sql("0010_money_from_chat.sql"));
   return db;
 }
 const as = (db, uid) => db.exec(`reset role; set test.uid = '${uid}'; set role authenticated`);
@@ -455,10 +456,72 @@ test("validate never assumes a split", () => {
       { label: "taxi", category: "travel", total_rupees: 300, payer: "Kiran" },
       { label: "bus", category: "travel", total_rupees: 900, payer: "Kiran", split_between: ["Me", "Kiran"] },
     ],
-  }, members, [], "2026-12-17", undefined, [], undefined, "m1");
+  }, members, [], "2026-12-17", undefined, [], undefined, { meId: "m1" });
   assert.equal(out.items[0].split_ids, undefined);
   assert.equal(out.items[1].split_ids, undefined);
   assert.deepEqual(out.items[2].split_ids, ["m1", "m2"]);
   assert.equal(out.questions.length, 1); // only Kiran's taxi: who shares it?
   assert.match(out.questions[0], /Kiran paid for taxi/);
+});
+
+test("validateMoney: who gave, owes or paid back whom; only members", () => {
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Kiran" }];
+  const out = validateMoney({
+    money: [
+      { kind: "gave", who: "I", whom: "Kiran", amount_rupees: 500, note: "cash" },
+      { kind: "owes", who: "Kiran", whom: "Me", amount_rupees: 300 },
+      { kind: "paid_back", who: "kiran", whom: "Me", amount_rupees: 200 },
+      { kind: "gave", who: "Me", whom: "Asha", amount_rupees: 100 },
+      { kind: "gave", who: "Me", whom: "Me", amount_rupees: 100 },
+      { kind: "owes", who: "Kiran", whom: "Me" },
+      { kind: "borrowed", who: "Kiran", whom: "Me", amount_rupees: 50 },
+    ],
+  }, members, "m1");
+  assert.deepEqual(out.money, [
+    { kind: "gave", from_member: "m1", to_member: "m2", amount_paise: 50000, note: "cash" },
+    { kind: "owes", from_member: "m1", to_member: "m2", amount_paise: 30000 },
+    { kind: "settle", from_member: "m2", to_member: "m1", amount_paise: 20000 },
+  ]);
+  assert.equal(out.questions.length, 4);
+  assert.match(out.questions[0], /Asha is not in this trip/);
+});
+
+test("validate keeps a label's past category on new entries", () => {
+  const members = [{ id: "m1", name: "Me" }];
+  const out = validate({
+    questions: [],
+    items: [
+      { label: "Camphor", category: "shopping", total_rupees: 50 },
+      { label: "flowers", category: "shopping", total_rupees: 40 },
+      { label: "chai", category: "other", total_rupees: 20, expense_id: "e1" },
+    ],
+  }, members, [{ id: "e1", label: "chai", amount_paise: 2000, spent_on: "2026-12-17" }], "2026-12-17",
+  undefined, ["puja"], undefined, { past: { camphor: "puja", flowers: "gone", chai: "food" } });
+  assert.equal(out.items[0].category, "puja");
+  assert.equal(out.items[1].category, "shopping"); // a deleted category is not brought back
+  assert.equal(out.items[2].category, "other"); // a correction keeps what it says
+});
+
+test("save_money: saved once per key, owner only", async () => {
+  const db = await database();
+  await as(db, A);
+  const trip = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Puri','2026-12-20','2026-12-23') returning id`,
+  )).rows[0].id;
+  const me = (await db.query(`select id from members`)).rows[0].id;
+  const kiran = (await db.query(`insert into members (trip_id,name) values ($1,'Kiran') returning id`, [trip])).rows[0].id;
+  const items = JSON.stringify([
+    { from_member: me, to_member: kiran, amount_paise: 50000, kind: "gave", note: "cash" },
+    { from_member: me, to_member: kiran, amount_paise: 30000, kind: "owes" },
+  ]);
+  const save = (k) => db.query(`select save_money($1,$2,$3::jsonb)`, [trip, k, items]);
+  await save("k1");
+  await save("k1"); // Save tapped again after a dropped connection
+  assert.equal((await db.query(`select * from settlements`)).rows.length, 2);
+  await assert.rejects(db.query(`select save_money($1,'k2',$2::jsonb)`, [trip, JSON.stringify([
+    { from_member: me, to_member: kiran, amount_paise: 100, kind: "loan" },
+  ])]));
+  await as(db, B);
+  await assert.rejects(save("k3"), /not your trip/);
+  assert.equal((await db.query(`select * from settlements`)).rows.length, 0);
 });

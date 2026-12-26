@@ -414,3 +414,7 @@ Future<void> saveItems(String tripId, String key, List<Json> items, String sourc
     db.rpc('save_items', params: {
       'p_trip': tripId, 'p_key': key, 'p_items': items, 'p_source': source, 'p_file': filePath,
     });
+
+/// Money between people from chat, as checked by validate.ts. Safe to retry with the same key.
+Future<void> saveMoney(String tripId, String key, List<Json> money) =>
+    db.rpc('save_money', params: {'p_trip': tripId, 'p_key': key, 'p_items': money});

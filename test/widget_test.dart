@@ -117,6 +117,16 @@ void main() {
     expect(safeTodayRolling([3000, 4000, 4000], [1000, 5000, 0], 2), 0);
   });
 
+  test('money lines read the right way round', () {
+    String name(String id) => {'m1': 'Me', 'm2': 'Kiran'}[id]!;
+    expect(moneyLine({'from_member': 'm1', 'to_member': 'm2', 'kind': 'gave', 'note': 'cash'}, name), 'Me gave Kiran, cash');
+    expect(moneyLine({'from_member': 'm1', 'to_member': 'm2', 'kind': 'owes'}, name), 'Kiran owes Me');
+    expect(moneyLine({'from_member': 'm2', 'to_member': 'm1', 'kind': 'settle'}, name), 'Kiran paid Me back');
+    // Every kind makes to_member owe from_member more, as balances() reads a settlement.
+    final b = balances(const [], const [Transfer('m1', 'm2', 500)]);
+    expect(b, {'m1': 500, 'm2': -500});
+  });
+
   test('safe today shares what is left by the plan', () {
     expect(safeToday(10000, 1000, [3000, 3000, 3000]), 3000); // even
     expect(safeToday(10000, 4000, [3000, 1000, 2000]), 3000); // heavy day today
