@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,6 +10,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'journal.dart';
 import 'money.dart';
+import 'queue.dart';
 import 'reminders.dart';
 
 SupabaseClient get db => Supabase.instance.client;
@@ -51,10 +53,33 @@ class TripStore extends ChangeNotifier {
   Map<int, DayPlan> plans = {};
   bool loading = true, offline = false;
 
+  /// Changes made with no connection, sent when it is back (see [Outbox]).
+  late final outbox = Outbox(trip.id);
+  int pendingChanges = 0;
+
+  /// Waiting changes the server refused when they were sent, for the screen to tell the user.
+  final List<String> syncProblems = [];
+  bool _draining = false;
+  StreamSubscription<List<ConnectivityResult>>? _net;
+
   String get _cacheKey => 'trip_${trip.id}';
+
+  /// Sends waiting changes whenever the phone gets a connection. Call once from the trip screen.
+  void watchConnection() {
+    _net ??= Connectivity().onConnectivityChanged.listen((r) {
+      if (pendingChanges > 0 && r.any((c) => c != ConnectivityResult.none)) load();
+    });
+  }
+
+  @override
+  void dispose() {
+    _net?.cancel();
+    super.dispose();
+  }
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
+    await _drain();
     try {
       final r = await Future.wait([
         db.from('members').select().eq('trip_id', trip.id).order('name'),
@@ -85,8 +110,90 @@ class TripStore extends ChangeNotifier {
         if (r.length > 4) plans = _plans(r[4]);
       }
     }
+    // What is still waiting shows on top of the last copy.
+    final ops = await outbox.all();
+    for (final op in ops) {
+      applyOp(op, expenses, settlements);
+    }
+    pendingChanges = ops.length;
     loading = false;
     notifyListeners();
+  }
+
+  /// Sends the waiting changes in order. Stops at the first that cannot reach the server;
+  /// one the server refuses is dropped and noted in [syncProblems].
+  Future<void> _drain() async {
+    if (_draining) return;
+    _draining = true;
+    try {
+      for (final op in await outbox.all()) {
+        try {
+          await _send(op);
+        } catch (e) {
+          if (isNetworkError(e)) break;
+          syncProblems.add(failMessage(_what(op), e));
+        }
+        await outbox.remove(op['id']);
+      }
+    } finally {
+      _draining = false;
+    }
+  }
+
+  static String _what(Json op) => switch (op['kind']) {
+        'due_paid' => 'A due marked paid offline was not saved',
+        'money' => 'Money recorded offline was not saved',
+        'delete_money' => 'Money deleted offline was not deleted',
+        'split' => 'A split changed offline was not saved',
+        'category' => 'A category changed offline was not saved',
+        'delete_expense' => 'An entry deleted offline was not deleted',
+        _ => 'A change made offline was not saved',
+      };
+
+  /// Sends one change. Each is safe to send twice: money carries a key, the rest set a state.
+  Future<void> _send(Json op) async {
+    switch (op['kind']) {
+      case 'due_paid':
+        await db.from('dues').update({'settled': true}).eq('expense_id', op['expense']);
+      case 'money':
+        await saveMoney(trip.id, 'manual:${op['id']}', [
+          {'from_member': op['from'], 'to_member': op['to'], 'amount_paise': op['paise'],
+           'kind': op['money_kind'], 'note': op['note']},
+        ]);
+      case 'delete_money':
+        await db.from('settlements').delete().eq('id', op['money']);
+      case 'split':
+        await db.rpc('set_split', params: {'p_expense': op['expense'], 'p_payer': op['payer'], 'p_members': op['members']});
+      case 'category':
+        await db.from('expenses').update({'category': op['category']}).eq('id', op['expense']);
+      case 'delete_expense':
+        await db.from('expenses').delete().eq('id', op['expense']);
+    }
+  }
+
+  /// Makes a change: sent now when possible, else kept on the phone and shown at once, then
+  /// sent when the connection is back. Returns whether it reached the server now. A change
+  /// the server refuses throws, as before.
+  Future<bool> _change(Json op) async {
+    op['id'] = newKey();
+    final now = DateTime.now();
+    op['made_on'] = now.toIso8601String().substring(0, 10);
+    op['made_at'] = now.toUtc().toIso8601String();
+    if (pendingChanges == 0) {
+      try {
+        await _send(op);
+        await load();
+        return true;
+      } catch (e) {
+        if (!isNetworkError(e)) rethrow;
+      }
+    }
+    await outbox.add(op); // behind what already waits, so the order holds
+    applyOp(op, expenses, settlements);
+    pendingChanges++;
+    offline = true;
+    notifyListeners();
+    return false;
   }
 
   static Json? dueOf(Json e) {
@@ -240,46 +347,36 @@ class TripStore extends ChangeNotifier {
     await load();
   }
 
-  Future<void> markDuePaid(Json expense) async {
-    await db.from('dues').update({'settled': true}).eq('expense_id', expense['id']);
-    await load();
-  }
+  Future<bool> markDuePaid(Json expense) => _change({'kind': 'due_paid', 'expense': expense['id']});
 
-  Future<void> addSettlement(Transfer t) async {
-    await db.from('settlements').insert({
-      'trip_id': trip.id, 'from_member': t.from, 'to_member': t.to, 'amount_paise': t.paise,
-    });
-    await load();
-  }
+  /// Mark paid on a suggested payment: [Transfer.from] paid [Transfer.to].
+  Future<bool> addSettlement(Transfer t) =>
+      _change({'kind': 'money', 'from': t.from, 'to': t.to, 'paise': t.paise, 'money_kind': 'settle', 'note': null});
 
   /// Money recorded by hand. [kind] is 'gave' ([from] gave or lent [to] the money) or 'owes'
   /// ([to] owes [from], nothing paid now). Both make [to] owe [from] more.
-  Future<void> addMoney(String kind, String from, String to, int paise, String note) async {
-    await db.from('settlements').insert({
-      'trip_id': trip.id, 'from_member': from, 'to_member': to, 'amount_paise': paise, 'kind': kind,
-      'note': note.trim().isEmpty ? null : note.trim(),
-    });
-    await load();
-  }
+  Future<bool> addMoney(String kind, String from, String to, int paise, String note) => _change({
+        'kind': 'money', 'from': from, 'to': to, 'paise': paise, 'money_kind': kind,
+        'note': note.trim().isEmpty ? null : note.trim(),
+      });
 
-  Future<void> deleteMoney(String id) async {
-    final rows = await db.from('settlements').delete().eq('id', id).select('id');
-    if (rows.isEmpty) throw const PostgrestException(message: 'Entry not found');
-    await load();
+  /// Deletes money between people. One recorded offline and not yet sent is simply dropped.
+  Future<bool> deleteMoney(String id) async {
+    if (id.startsWith('local:')) {
+      await outbox.remove(id.substring('local:'.length));
+      await load();
+      return true;
+    }
+    return _change({'kind': 'delete_money', 'money': id});
   }
 
   /// Who paid an expense and who shares it equally. No one sharing means it is the payer's own.
-  Future<void> setSplit(Json expense, String payer, List<String> members) async {
-    await db.rpc('set_split', params: {'p_expense': expense['id'], 'p_payer': payer, 'p_members': members});
-    await load();
-  }
+  Future<bool> setSplit(Json expense, String payer, List<String> members) =>
+      _change({'kind': 'split', 'expense': expense['id'], 'payer': payer, 'members': members});
 
   /// Moves a saved expense to another category.
-  Future<void> setCategory(Json expense, String category) async {
-    final rows = await db.from('expenses').update({'category': category}).eq('id', expense['id']).select('id');
-    if (rows.isEmpty) throw const PostgrestException(message: 'Entry not found');
-    await load();
-  }
+  Future<bool> setCategory(Json expense, String category) =>
+      _change({'kind': 'category', 'expense': expense['id'], 'category': category});
 
   /// Makes a new category of your own and returns its stored name.
   Future<String> addCategory(String name) async {
@@ -303,10 +400,7 @@ class TripStore extends ChangeNotifier {
     await load();
   }
 
-  Future<void> deleteExpense(String id) async {
-    await db.from('expenses').delete().eq('id', id);
-    await load();
-  }
+  Future<bool> deleteExpense(String id) => _change({'kind': 'delete_expense', 'expense': id});
 }
 
 Future<List<Trip>> fetchTrips() async =>
@@ -374,15 +468,24 @@ Future<void> deleteTrip(Trip trip) async {
   await prefs.remove('queue_${trip.id}');
   await prefs.remove('trip_${trip.id}');
   await prefs.remove('chat_${trip.id}'); // its chat lines and unsaved preview (ChatMemory)
+  await prefs.remove('outbox_${trip.id}'); // its changes waiting to be sent (Outbox)
   // The journal is only on this phone, so it goes with the trip.
   await Journal.wipeTrip(trip.id);
 }
 
 /// A user-facing sentence for a failed action. Logs the real error, and blames the connection
 /// only when the network is the actual cause.
+/// Whether [e] means the server could not be reached (not that it refused).
+bool isNetworkError(Object e) {
+  if (e is SocketException || e is TimeoutException) return true;
+  final s = e.toString();
+  return s.contains('ClientException') || s.contains('SocketException') || s.contains('Failed host lookup') ||
+      s.contains('Connection closed') || s.contains('Connection refused') || s.contains('Network is unreachable');
+}
+
 String failMessage(String what, Object e) {
   debugPrint('$what: ${e.runtimeType}: $e');
-  if (e is SocketException || e is TimeoutException || e.toString().contains('ClientException')) {
+  if (isNetworkError(e)) {
     return '$what. Check your connection and try again.';
   }
   if (e is PostgrestException) return '$what: ${e.message}';

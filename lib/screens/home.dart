@@ -29,6 +29,8 @@ class _HomeState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    store.watchConnection();
+    store.addListener(_reportSync);
     final sh = widget.shared;
     if (sh == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -42,8 +44,17 @@ class _HomeState extends State<HomeScreen> {
     });
   }
 
+  /// Tells the user about any change made offline that the server refused when it was sent.
+  void _reportSync() {
+    if (store.syncProblems.isEmpty || !mounted) return;
+    final all = store.syncProblems.join('\n');
+    store.syncProblems.clear();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(all), duration: const Duration(seconds: 8)));
+  }
+
   @override
   void dispose() {
+    store.removeListener(_reportSync);
     store.dispose();
     super.dispose();
   }
@@ -71,7 +82,18 @@ class _HomeState extends State<HomeScreen> {
           appBar: AppBar(
             title: Text(tab == _home ? _greeting : widget.trip.name),
             actions: [
-              if (store.offline) const Icon(Icons.cloud_off, semanticLabel: 'Offline'),
+              if (store.pendingChanges > 0)
+                Tooltip(
+                  message: '${store.pendingChanges} ${store.pendingChanges == 1 ? 'change' : 'changes'} '
+                      'saved on the phone, sent when you are online',
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    const Icon(Icons.cloud_upload_outlined),
+                    Text(' ${store.pendingChanges}',
+                        semanticsLabel: '${store.pendingChanges} changes waiting to send'),
+                  ]),
+                )
+              else if (store.offline)
+                const Icon(Icons.cloud_off, semanticLabel: 'Offline'),
               TextButton.icon(
                   onPressed: () => Navigator.pop(context),
                   icon: const Icon(Icons.swap_horiz), label: const Text('Trips')),

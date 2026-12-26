@@ -13,7 +13,7 @@ import '../share_in.dart';
 import 'report.dart';
 import 'wallet.dart';
 import '../journal.dart' show Journal;
-import '../queue.dart' show ChatMemory;
+import '../queue.dart' show ChatMemory, Outbox;
 import 'journal.dart' show JournalScreen;
 import 'wishlist.dart' show WishlistScreen;
 import 'categories.dart' show CategoriesScreen;
@@ -560,6 +560,7 @@ class _TripsState extends State<TripsScreen> {
       await Wallet.wipe();
       await Journal.wipe();
       await ChatMemory.forgetAll();
+      await Outbox.forgetAll();
     }
     navigatorKey.currentState?.popUntil((r) => r.isFirst);
     await db.auth.signOut();

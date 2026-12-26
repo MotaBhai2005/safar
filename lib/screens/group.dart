@@ -156,7 +156,9 @@ class GroupScreen extends StatelessWidget {
         ListTile(
           contentPadding: EdgeInsets.zero,
           title: Text(_describe(s)),
-          subtitle: Text(shortDate(DateTime.parse(s['paid_on']))),
+          subtitle: Text(s['pending'] == true
+              ? '${shortDate(DateTime.parse(s['paid_on']))} · waiting to send'
+              : shortDate(DateTime.parse(s['paid_on']))),
           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
             Text(rupees(s['amount_paise']), style: numerals(16)),
             IconButton(
@@ -241,8 +243,8 @@ Future<void> editSplit(BuildContext context, TripStore store, Json expense) asyn
   );
   if (ok != true || !context.mounted) return;
   try {
-    await store.setSplit(expense, payer, shares.toList());
-    if (context.mounted) toast(context, 'Split saved.');
+    final sent = await store.setSplit(expense, payer, shares.toList());
+    if (context.mounted) toast(context, sent ? 'Split saved.' : 'Split saved on the phone. It is sent when you are online.');
   } catch (e) {
     if (context.mounted) toast(context, failMessage('Split not saved', e));
   }

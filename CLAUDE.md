@@ -139,6 +139,11 @@ Copy is plain, sentence case, and buttons say what they do.
 - Chat memory (`ChatMemory` in queue.dart): each trip's last 60 chat lines and its unsaved
   preview are kept on the phone (SharedPreferences `chat_<trip>`), restored when the chat
   opens, and sent as HISTORY. Removed with the trip or the account.
+- Offline changes (`Outbox`, `applyOp` in queue.dart; `TripStore._change`): Mark paid, Record
+  money, deleting it, splits, categories and deleting entries work offline. They show on the
+  phone at once (money as "waiting to send"), wait per trip in order, and are sent on load and
+  when the connection returns. Each is safe to resend (money by `save_money`'s key). One the
+  server refuses is dropped and the user told. The trip bar shows how many wait.
 - Unsaved bills: chat removes a bill's upload when it gives no preview, fails, or is
   discarded. Nightly, `cleanup-bills` removes any bill no expense points at after 7 days
   (`orphan_bills`), for uploads the phone could not delete.
@@ -162,4 +167,4 @@ finder, R18 SOS, PDF export. Tables `bookings`, `reminders`, `checklist_items` a
   against the live `parse` (your login, a throwaway trip). 30 of 30 passed on 2026-12-27.
   Text only: add bills and tickets. In typed messages `validate.ts` drops a split or payer
   the words never name, and takes "before the trip" from the words too.
-- Mark-paid on dues and splits needs a connection.
+- The wishlist and adding people still need a connection.

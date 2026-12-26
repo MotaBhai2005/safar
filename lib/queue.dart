@@ -86,3 +86,93 @@ class ChatMemory {
     }
   }
 }
+
+/// Changes made with no connection, waiting to be sent in the order they were made: Mark
+/// paid, money between people, splits, categories and deletions. Kept on the phone per trip.
+/// Each op is {id, kind, ...}; see [applyOp] for the kinds.
+class Outbox {
+  Outbox(this.tripId);
+  final String tripId;
+  String get _k => 'outbox_$tripId';
+
+  Future<List<Map<String, dynamic>>> all() async {
+    final p = await SharedPreferences.getInstance();
+    final out = <Map<String, dynamic>>[];
+    for (final s in p.getStringList(_k) ?? const <String>[]) {
+      try {
+        out.add(Map<String, dynamic>.from(jsonDecode(s) as Map));
+      } on FormatException {
+        // A damaged entry is skipped rather than blocking the rest.
+      }
+    }
+    return out;
+  }
+
+  Future<void> _write(List<Map<String, dynamic>> ops) async {
+    final p = await SharedPreferences.getInstance();
+    if (ops.isEmpty) {
+      await p.remove(_k);
+    } else {
+      await p.setStringList(_k, [for (final o in ops) jsonEncode(o)]);
+    }
+  }
+
+  Future<void> add(Map<String, dynamic> op) async => _write([...await all(), op]);
+  Future<void> remove(String id) async => _write([for (final o in await all()) if (o['id'] != id) o]);
+
+  static Future<void> forget(String tripId) async => (await SharedPreferences.getInstance()).remove('outbox_$tripId');
+  static Future<void> forgetAll() async {
+    final p = await SharedPreferences.getInstance();
+    for (final k in p.getKeys().where((k) => k.startsWith('outbox_')).toList()) {
+      await p.remove(k);
+    }
+  }
+}
+
+/// The id a settlement made offline has on the phone until it is sent.
+String localMoneyId(String opId) => 'local:$opId';
+
+/// Shows a waiting change on the phone's copy of the trip, as the server will once it is sent.
+/// Kinds: due_paid {expense}; money {from, to, paise, money_kind, note}; delete_money {money};
+/// split {expense, payer, members}; category {expense, category}; delete_expense {expense}.
+void applyOp(Map<String, dynamic> op, List<Map<String, dynamic>> expenses, List<Map<String, dynamic>> settlements) {
+  Map<String, dynamic>? expense() {
+    for (final e in expenses) {
+      if (e['id'] == op['expense']) return e;
+    }
+    return null;
+  }
+
+  switch (op['kind']) {
+    case 'due_paid':
+      final e = expense();
+      final d = e?['dues'];
+      if (d is List) {
+        for (final x in d) {
+          (x as Map)['settled'] = true;
+        }
+      } else if (d is Map) {
+        d['settled'] = true;
+      }
+    case 'money':
+      settlements.add({
+        'id': localMoneyId(op['id']), 'from_member': op['from'], 'to_member': op['to'],
+        'amount_paise': op['paise'], 'kind': op['money_kind'], 'note': op['note'], 'pending': true,
+        // Dated the day it was made, as the server dates it when sent (the same day, mostly).
+        'paid_on': op['made_on'] ?? DateTime.now().toIso8601String().substring(0, 10),
+        'created_at': op['made_at'] ?? DateTime.now().toIso8601String(),
+      });
+    case 'delete_money':
+      settlements.removeWhere((s) => s['id'] == op['money']);
+    case 'split':
+      final e = expense();
+      if (e != null) {
+        e['payer_id'] = op['payer'];
+        e['splits'] = [for (final m in op['members'] as List) {'member_id': m}];
+      }
+    case 'category':
+      expense()?['category'] = op['category'];
+    case 'delete_expense':
+      expenses.removeWhere((e) => e['id'] == op['expense']);
+  }
+}
