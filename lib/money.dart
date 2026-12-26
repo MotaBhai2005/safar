@@ -274,6 +274,44 @@ int safeToday(int budget, int committed, List<int> rest) {
   return total == 0 ? left ~/ rest.length : left * rest.first ~/ total;
 }
 
+/// Carry-forward. What each trip day may spend once the days before [today] are over: those
+/// days keep their [plan]; what is left of the budget after spending [before] the trip and on
+/// those days is shared from today to the last day in proportion to the plan (evenly when the
+/// plan is all zero). So money a day did not spend moves to the days ahead, and overspending
+/// takes from them. [spent] is per trip day, day 1 first; [today] is 1-based and clamped to
+/// the trip. Keeps every paisa (largest remainder).
+List<int> rollingBudgets(int budget, int before, List<int> plan, List<int> spent, int today) {
+  final n = plan.length;
+  if (n == 0) return const [];
+  final t = today < 1 ? 1 : (today > n ? n : today);
+  var left = budget - before;
+  for (var i = 0; i < t - 1; i++) {
+    left -= spent[i];
+  }
+  if (left < 0) left = 0;
+  final rest = plan.sublist(t - 1);
+  final planned = rest.fold<int>(0, (a, v) => a + v);
+  final weights = planned == 0 ? List.filled(rest.length, 1) : rest;
+  final total = planned == 0 ? rest.length : planned;
+  final share = [for (final w in weights) left * w ~/ total];
+  var extra = left - share.fold<int>(0, (a, v) => a + v);
+  final order = List.generate(rest.length, (i) => i)
+    ..sort((a, b) => (left * weights[b] % total).compareTo(left * weights[a] % total));
+  for (final i in order) {
+    if (extra-- <= 0) break;
+    share[i]++;
+  }
+  return [...plan.sublist(0, t - 1), ...share];
+}
+
+/// What can still be spent today: today's carried-forward allowance less what today spent.
+int safeTodayRolling(List<int> rolling, List<int> spent, int today) {
+  if (rolling.isEmpty) return 0;
+  final i = (today < 1 ? 1 : (today > rolling.length ? rolling.length : today)) - 1;
+  final v = rolling[i] - spent[i];
+  return v < 0 ? 0 : v;
+}
+
 /// Running low when today's safe amount is under half of today's plan.
 Budget planStatus(int budget, int committed, int safe, int plannedToday) {
   if (budget == 0) return Budget.none;
@@ -371,4 +409,124 @@ List<String> reportLines(TripReport r) {
           : 'Dearest ride: ${r.dearestRide!.label}, ${rupees(r.dearestRide!.paise)}. '
               'Cheapest: ${r.cheapestRide!.label}, ${rupees(r.cheapestRide!.paise)}.',
   ];
+}
+
+/// One money record in words: "Me gave Kiran", "Kiran owes Me" or "Kiran paid Me back",
+/// then its note. [m] has from_member, to_member, kind and note, as in `settlements`.
+String moneyLine(Map m, String Function(String id) name) {
+  final from = name(m['from_member']), to = name(m['to_member']);
+  final what = switch (m['kind']) {
+    'owes' => '$to owes $from',
+    'gave' => '$from gave $to',
+    _ => '$from paid $to back',
+  };
+  return m['note'] == null ? what : '$what, ${m['note']}';
+}
+
+/// Filters on the Money tab, combined: a day range, some categories, and leaving out what was
+/// bought before the trip. An empty [categories] means every category.
+class SpendFilter {
+  const SpendFilter({this.from, this.to, this.categories = const {}, this.skipBefore = false});
+  final DateTime? from, to;
+  final Set<String> categories;
+  final bool skipBefore;
+
+  bool get active => from != null || to != null || categories.isNotEmpty || skipBefore;
+
+  /// Whether an expense paid on [day] in [category] shows. [from] and [to] include their days.
+  bool shows(DateTime day, String category, DateTime tripStart) {
+    final d = _day(day);
+    if (skipBefore && beforeTrip(d, tripStart)) return false;
+    if (from != null && d.isBefore(_day(from!))) return false;
+    if (to != null && d.isAfter(_day(to!))) return false;
+    return categories.isEmpty || categories.contains(category);
+  }
+
+  SpendFilter copyWith({DateTime? from, DateTime? to, bool clearDates = false, Set<String>? categories, bool? skipBefore}) =>
+      SpendFilter(
+        from: clearDates ? null : (from ?? this.from),
+        to: clearDates ? null : (to ?? this.to),
+        categories: categories ?? this.categories,
+        skipBefore: skipBefore ?? this.skipBefore,
+      );
+}
+
+/// Trip dates a ticket suggests: a journey there that leaves before the trip starts moves the
+/// start back to it, a journey back that ends after the trip moves the end on. Only ever
+/// widens the trip, by at most 30 days each way (more is likely a misread date). Null when the
+/// trip already covers every ticket. Rides are (travel day, arrival day or null, leg).
+(DateTime, DateTime)? suggestTripDates(DateTime start, DateTime end, Iterable<(DateTime, DateTime?, String)> rides) {
+  var s = _day(start), e = _day(end);
+  for (final (go, arrive, leg) in rides) {
+    final g = _day(go), a = _day(arrive ?? go);
+    if (leg == 'going' && g.isBefore(s) && _day(start).difference(g).inDays <= 30) s = g;
+    if (leg == 'return' && a.isAfter(e) && a.difference(_day(end)).inDays <= 30) e = a;
+  }
+  if (s == _day(start) && e == _day(end)) return null;
+  return (DateTime(s.year, s.month, s.day), DateTime(e.year, e.month, e.day));
+}
+
+/// A wishlist line typed quickly: "Rafting at Shivpuri 1500" is the label and ₹1,500 as the
+/// estimate; "₹200 peda" and "peda rs 200" too. No amount, no estimate.
+({String label, int? paise}) parseWish(String text) {
+  final t = text.trim().replaceAll(RegExp(r'\s+'), ' ');
+  final money = r'(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(?:rs\.?|rupees|/-)?';
+  for (final (re, label, amount) in [
+    (RegExp('^(.*?)[\\s,:-]+$money\$', caseSensitive: false), 1, 2),
+    (RegExp('^(?:₹|rs\\.?|inr)\\s*(\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+(.+)\$', caseSensitive: false), 2, 1),
+  ]) {
+    final m = re.firstMatch(t);
+    if (m == null) continue;
+    final l = m.group(label)!.trim();
+    final v = double.tryParse(m.group(amount)!.replaceAll(',', ''));
+    if (l.isEmpty || v == null || v <= 0 || v > 10000000) continue;
+    return (label: l.length > 80 ? l.substring(0, 80).trim() : l, paise: (v * 100).round());
+  }
+  return (label: t.length > 80 ? t.substring(0, 80).trim() : t, paise: null);
+}
+
+/// The months a trip calendar shows: every month from the earliest of the trip's start and
+/// [first] (the first spending) to the latest of its end and [last], as the 1st of each.
+List<DateTime> calendarMonths(DateTime start, DateTime end, {DateTime? first, DateTime? last}) {
+  var a = _day(start), b = _day(end);
+  if (first != null && _day(first).isBefore(a)) a = _day(first);
+  if (last != null && _day(last).isAfter(b)) b = _day(last);
+  return [
+    for (var m = DateTime(a.year, a.month); !m.isAfter(DateTime(b.year, b.month)); m = DateTime(m.year, m.month + 1)) m,
+  ];
+}
+
+/// A month as calendar rows, Monday first: null pads the days outside it.
+List<List<DateTime?>> monthGrid(DateTime month) {
+  final first = DateTime(month.year, month.month);
+  final days = DateTime(month.year, month.month + 1, 0).day;
+  final cells = <DateTime?>[
+    for (var i = 1; i < first.weekday; i++) null,
+    for (var d = 1; d <= days; d++) DateTime(month.year, month.month, d),
+  ];
+  while (cells.length % 7 != 0) {
+    cells.add(null);
+  }
+  return [for (var i = 0; i < cells.length; i += 7) cells.sublist(i, i + 7)];
+}
+
+/// An amount short enough for a calendar cell: ₹450, ₹1.2k, ₹12k, ₹1.5L.
+String shortRupees(int paise) {
+  final r = paise / 100;
+  String trim(double v) => v >= 10 || v == v.roundToDouble() ? v.round().toString() : v.toStringAsFixed(1);
+  if (r >= 100000) return '₹${trim(r / 100000)}L';
+  if (r >= 1000) return '₹${trim(r / 1000)}k';
+  return '₹${r.round()}';
+}
+
+/// The day before or after [day] ([step] -1 or 1) that has spending, within [days]; null when
+/// there is none that way. Used to move between days on the Money tab.
+DateTime? stepDay(DateTime day, int step, Iterable<DateTime> days) {
+  final d = _day(day);
+  DateTime? best;
+  for (final x in days.map(_day)) {
+    if (step < 0 ? !x.isBefore(d) : !x.isAfter(d)) continue;
+    if (best == null || (step < 0 ? x.isAfter(best) : x.isBefore(best))) best = x;
+  }
+  return best;
 }

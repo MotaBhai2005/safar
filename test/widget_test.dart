@@ -97,6 +97,73 @@ void main() {
     expect(dayBudgets(0, 0, 2, {}), [0, 0]);
   });
 
+  test('unspent money carries forward to the days ahead', () {
+    // 9000 over three even days. Day 1 spent 1000 of 3000: days 2 and 3 share 8000.
+    expect(rollingBudgets(9000, 0, [3000, 3000, 3000], [1000, 0, 0], 2), [3000, 4000, 4000]);
+    // Day 1 overspent by 2000: the days ahead lose it.
+    expect(rollingBudgets(9000, 0, [3000, 3000, 3000], [5000, 0, 0], 2), [3000, 2000, 2000]);
+    // A heavy day keeps its share of what is carried: 2:1 of 7000.
+    expect(rollingBudgets(9000, 0, [2000, 4000, 2000], [2000, 0, 0], 2), [2000, 4667, 2333]);
+    // Before the trip, or on day 1, nothing has been carried yet.
+    expect(rollingBudgets(9000, 0, [3000, 3000, 3000], [0, 0, 0], 1), [3000, 3000, 3000]);
+    // Spending before the trip is already out of the plan, so it is not taken twice.
+    expect(rollingBudgets(9000, 3000, [2000, 2000, 2000], [0, 0, 0], 1), [2000, 2000, 2000]);
+    // Over budget: nothing left for the days ahead. Every paisa kept otherwise.
+    expect(rollingBudgets(9000, 0, [3000, 3000, 3000], [9500, 0, 0], 2), [3000, 0, 0]);
+    expect(rollingBudgets(1000, 0, [0, 0, 0, 0], [0, 0, 0, 0], 2).skip(1).fold<int>(0, (a, v) => a + v), 1000);
+    expect(rollingBudgets(9000, 0, [3000, 3000, 3000], [0, 0, 0], 9), [3000, 3000, 9000]); // last day
+    // Today's safe amount: today's allowance less what today has spent, never below zero.
+    expect(safeTodayRolling([3000, 4000, 4000], [1000, 1500, 0], 2), 2500);
+    expect(safeTodayRolling([3000, 4000, 4000], [1000, 5000, 0], 2), 0);
+  });
+
+  test('filters combine: days, categories, before the trip', () {
+    final start = DateTime(2026, 12, 20);
+    final f = SpendFilter(from: DateTime(2026, 12, 21), to: DateTime(2026, 12, 22, 23), categories: {'food', 'stay'});
+    expect(f.active, isTrue);
+    expect(f.shows(DateTime(2026, 12, 21), 'food', start), isTrue);
+    expect(f.shows(DateTime(2026, 12, 22, 18), 'stay', start), isTrue); // the last day counts whole
+    expect(f.shows(DateTime(2026, 12, 23), 'food', start), isFalse);
+    expect(f.shows(DateTime(2026, 12, 21), 'travel', start), isFalse);
+    const none = SpendFilter();
+    expect(none.active, isFalse);
+    expect(none.shows(DateTime(2026, 12, 1), 'x', start), isTrue);
+    const skip = SpendFilter(skipBefore: true);
+    expect(skip.shows(DateTime(2026, 12, 19), 'travel', start), isFalse);
+    expect(skip.shows(DateTime(2026, 12, 20), 'travel', start), isTrue);
+    expect(f.copyWith(clearDates: true).from, isNull);
+  });
+
+  test('tickets suggest wider trip dates, never narrower', () {
+    final s = DateTime(2026, 12, 20), e = DateTime(2026, 12, 24);
+    expect(suggestTripDates(s, e, [(DateTime(2026, 12, 19, 22), DateTime(2026, 12, 20), 'going'),
+        (DateTime(2026, 12, 25), DateTime(2026, 12, 26), 'return')]), (DateTime(2026, 12, 19), DateTime(2026, 12, 26)));
+    expect(suggestTripDates(s, e, [(DateTime(2026, 12, 21), null, 'going')]), isNull); // inside already
+    expect(suggestTripDates(s, e, [(DateTime(2026, 12, 18), null, 'local')]), isNull); // only legs there and back
+    expect(suggestTripDates(s, e, [(DateTime(2026, 10, 1), null, 'going')]), isNull); // too far: a misread
+    expect(suggestTripDates(s, e, [(DateTime(2026, 12, 26), null, 'return')]), (s, DateTime(2026, 12, 26)));
+  });
+
+  test('wishlist lines: label and estimate', () {
+    expect(parseWish('Rafting at Shivpuri 1500'), (label: 'Rafting at Shivpuri', paise: 150000));
+    expect(parseWish('peda rs 200'), (label: 'peda', paise: 20000));
+    expect(parseWish('₹2,500 shawl'), (label: 'shawl', paise: 250000));
+    expect(parseWish('Shawl - ₹2,500/-'), (label: 'Shawl', paise: 250000));
+    expect(parseWish('see the Ganga aarti'), (label: 'see the Ganga aarti', paise: null));
+    expect(parseWish('Room 101'), (label: 'Room', paise: 10100)); // a trailing number reads as money
+    expect(parseWish('1500'), (label: '1500', paise: null));
+  });
+
+  test('money lines read the right way round', () {
+    String name(String id) => {'m1': 'Me', 'm2': 'Kiran'}[id]!;
+    expect(moneyLine({'from_member': 'm1', 'to_member': 'm2', 'kind': 'gave', 'note': 'cash'}, name), 'Me gave Kiran, cash');
+    expect(moneyLine({'from_member': 'm1', 'to_member': 'm2', 'kind': 'owes'}, name), 'Kiran owes Me');
+    expect(moneyLine({'from_member': 'm2', 'to_member': 'm1', 'kind': 'settle'}, name), 'Kiran paid Me back');
+    // Every kind makes to_member owe from_member more, as balances() reads a settlement.
+    final b = balances(const [], const [Transfer('m1', 'm2', 500)]);
+    expect(b, {'m1': 500, 'm2': -500});
+  });
+
   test('safe today shares what is left by the plan', () {
     expect(safeToday(10000, 1000, [3000, 3000, 3000]), 3000); // even
     expect(safeToday(10000, 4000, [3000, 1000, 2000]), 3000); // heavy day today

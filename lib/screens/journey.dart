@@ -11,6 +11,7 @@ import '../data.dart';
 import '../geo.dart';
 import '../money.dart';
 import '../queue.dart' show newKey;
+import '../running.dart';
 import '../theme.dart';
 import '../wake.dart';
 import 'train.dart';
@@ -504,7 +505,6 @@ Future<void> addRide(BuildContext context, TripStore store) async {
     'amount_paise': paise,
     'paid_paise': paise,
     'spent_on': isoDay(start),
-    'split_ids': [for (final m in store.members) m['id']],
     'mode': mode,
     'leg': leg ?? guessLeg(start, t.start, t.end),
     if (place(from) != null) 'from_place': place(from),
@@ -545,6 +545,7 @@ typedef _Stop = ({
   String? detail,
   Point at,
   String? arrival,
+  String? departure,
   int day
 });
 
@@ -610,6 +611,7 @@ class _RideState extends State<RideScreen> {
                 lng: (h['lng'] as num).toDouble()
               ),
               arrival: h['arrival'] as String?,
+              departure: h['departure'] as String?,
               day: (h['day'] as num?)?.toInt() ?? 1,
             ),
       ];
@@ -627,8 +629,8 @@ class _RideState extends State<RideScreen> {
     return (
       stops: [
         if (a != null)
-          (name: from!, detail: null, at: a, arrival: null, day: 1),
-        if (b != null) (name: to!, detail: null, at: b, arrival: null, day: 1),
+          (name: from!, detail: null, at: a, arrival: null, departure: null, day: 1),
+        if (b != null) (name: to!, detail: null, at: b, arrival: null, departure: null, day: 1),
       ],
       route: false,
       note: missing.isEmpty
@@ -787,6 +789,9 @@ class _RideState extends State<RideScreen> {
       arrives: arrivalAt(
           leaves, stops.first.day, stops[target].day, stops[target].arrival),
       lead: Duration(minutes: lead),
+      sched: timetable(leaves, [
+        for (final st in stops) (at: st.at, day: st.day, arrival: st.arrival, departure: st.departure),
+      ]),
     ));
     if (mounted) {
       toast(context, problem ?? 'Alarm on. Keep the phone charged and location on.');

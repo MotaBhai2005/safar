@@ -79,6 +79,27 @@ class Panel extends StatelessWidget {
 void toast(BuildContext context, String message) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
 
+/// A done action with a way back, instead of asking "are you sure" first. [onClosed] runs
+/// when the bar goes without Undo being tapped (to finish a delayed action).
+void toastUndo(BuildContext context, String message, VoidCallback onUndo, {VoidCallback? onClosed}) {
+  final messenger = ScaffoldMessenger.of(context)..hideCurrentSnackBar();
+  var undone = false;
+  messenger
+      .showSnackBar(SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 4),
+        persist: false, // with an action Flutter would keep it until tapped
+        action: SnackBarAction(label: 'Undo', onPressed: () {
+          undone = true;
+          onUndo();
+        }),
+      ))
+      .closed
+      .then((_) {
+    if (!undone) onClosed?.call();
+  });
+}
+
 /// Station-board palette (see CLAUDE.md, Design). Yellow is used only by [StationBoard].
 class Board {
   static const yellow = Color(0xFFF6C519);

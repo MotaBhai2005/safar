@@ -23,19 +23,32 @@ class ChatScreen extends StatefulWidget {
 
 /// A preview waiting for the user's OK. Nothing is saved before that.
 class Draft {
-  Draft(this.key, this.items, this.source, this.filePath, [this.plans = const []]);
+  Draft(this.key, this.items, this.source, this.filePath, [this.plans = const [], this.money = const []]);
   final String key, source;
   final String? filePath;
   List<Json> items;
 
   /// Changed trip days, as validated by the server: day_no, note, and maybe amount_paise, weight.
   List<Json> plans;
+
+  /// Money between people: from_member, to_member, amount_paise, kind, note.
+  List<Json> money;
+
+  Json toJson() => {'key': key, 'items': items, 'source': source, 'file': filePath, 'plans': plans, 'money': money};
+
+  static Draft fromJson(Json j) {
+    List<Json> rows(Object? v) => [for (final r in (v as List? ?? const [])) Map<String, dynamic>.from(r as Map)];
+    return Draft(j['key'], rows(j['items']), j['source'], j['file'], rows(j['plans']), rows(j['money']));
+  }
 }
+
 
 const _effort = ['', 'light', 'normal', 'heavy'];
 
 class ChatScreenState extends State<ChatScreen> {
   late final queue = Queue(widget.store.trip.id);
+  late final memory = ChatMemory(widget.store.trip.id);
+  bool restored = false;
   final input = TextEditingController();
   final log = <(bool mine, String text)>[];
   Draft? draft;
@@ -46,8 +59,34 @@ class ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    _restore();
+  }
+
+  /// Brings back the chat and any unsaved preview from last time, then reads what is queued.
+  Future<void> _restore() async {
+    final m = await memory.load();
+    if (!mounted) return;
+    setState(() {
+      log.insertAll(0, m.log);
+      if (m.draft != null && draft == null) {
+        try {
+          draft = Draft.fromJson(m.draft!);
+        } catch (e) {
+          debugPrint('old preview not restored: $e');
+        }
+      }
+      restored = true;
+    });
+    if (draft != null) widget.onDraft(true);
     net = Connectivity().onConnectivityChanged.listen((_) => _drain());
     _drain();
+  }
+
+  /// Every change to the chat or the preview is kept on the phone (see [ChatMemory]).
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    if (restored) unawaited(memory.save(log, draft?.toJson()));
   }
 
   @override
@@ -91,6 +130,10 @@ class ChatScreenState extends State<ChatScreen> {
             if (m.text != null) 'text': m.text,
             if (path != null) 'file_path': path,
             if (draft != null) 'draft': [for (final i in draft!.items) _forModel(i)],
+            if (draft != null && draft!.money.isNotEmpty)
+              'draft_money': [for (final x in draft!.money) _moneyForModel(x)],
+            // The chat before this message, so "that one" and "same for Kiran" make sense.
+            'history': [for (final (mine, t) in _before(m.text)) {'mine': mine, 'text': t}],
             if (draft != null && draft!.plans.isNotEmpty)
               'draft_plans': [
                 for (final p in draft!.plans)
@@ -106,18 +149,22 @@ class ChatScreenState extends State<ChatScreen> {
           await queue.remove(m.key);
           final items = (res['items'] as List).map((e) => Map<String, dynamic>.from(e)).toList();
           final plans = ((res['day_plans'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e)).toList();
+          final money = ((res['money'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e)).toList();
           for (final q in res['questions'] as List) {
             _say(q);
           }
-          if (items.isNotEmpty || plans.isNotEmpty) {
+          // A bill with nothing to preview is never saved, so its upload goes.
+          if (path != null && items.isEmpty && plans.isEmpty && money.isEmpty) unawaited(removeBill(path));
+          if (items.isNotEmpty || plans.isNotEmpty || money.isNotEmpty) {
             setState(() {
               if (draft == null) {
                 final source = path == null ? 'chat' : (path.endsWith('.pdf') ? 'pdf' : 'photo');
-                draft = Draft(m.key, items, source, path, plans);
+                draft = Draft(m.key, items, source, path, plans, money);
                 widget.onDraft(true);
               } else {
                 // An amendment returns the whole draft; days it does not mention stay.
                 if (items.isNotEmpty) draft!.items = items;
+                if (money.isNotEmpty) draft!.money = money;
                 draft!.plans = [
                   ...draft!.plans.where((p) => !plans.any((n) => n['day_no'] == p['day_no'])),
                   ...plans,
@@ -127,6 +174,8 @@ class ChatScreenState extends State<ChatScreen> {
           }
           if (m.file != null) unawaited(File(m.file!).delete().catchError((_) => File(m.file!)));
         } on ServerError catch (e) {
+          // The next try uploads it again, so this copy is not needed either way.
+          if (path != null) unawaited(removeBill(path));
           // Busy or over the limit: keep it for later. Bad input: drop it.
           if (e.status == 429 || e.status >= 500) {
             if (mounted) _say('${e.message} Your message is kept.');
@@ -136,6 +185,7 @@ class ChatScreenState extends State<ChatScreen> {
           if (mounted) _say(e.message);
         } catch (e) {
           debugPrint('queued: $e');
+          if (path != null) unawaited(removeBill(path));
           if (mounted) _say('No connection. Saved on this phone, I will read it when you are back online.');
           break;
         }
@@ -143,6 +193,26 @@ class ChatScreenState extends State<ChatScreen> {
     } finally {
       busy = false;
     }
+  }
+
+  /// Up to eight chat lines before the message [text], oldest first.
+  List<(bool, String)> _before(String? text) {
+    var end = log.length;
+    final i = text == null ? -1 : log.lastIndexWhere((l) => l.$1 && l.$2 == text);
+    if (i >= 0) end = i;
+    return log.sublist(end > 8 ? end - 8 : 0, end);
+  }
+
+  Json _moneyForModel(Json x) {
+    final from = widget.store.memberName(x['from_member']), to = widget.store.memberName(x['to_member']);
+    return {
+      'kind': x['kind'] == 'settle' ? 'paid_back' : x['kind'],
+      // validate.ts stores "who owes whom" with whom first; turn it back.
+      'who': x['kind'] == 'owes' ? to : from,
+      'whom': x['kind'] == 'owes' ? from : to,
+      'amount_rupees': x['amount_paise'] / 100,
+      if (x['note'] != null) 'note': x['note'],
+    };
   }
 
   Json _forModel(Json i) => {
@@ -160,13 +230,51 @@ class ChatScreenState extends State<ChatScreen> {
           if (i[k] != null) k: i[k],
         if (i['ride_start'] != null) 'travel_date': i['ride_start'],
         if (i['ride_end'] != null) 'arrive_date': i['ride_end'],
+        if (i['passengers'] != null)
+          'passengers': [
+            for (final p in i['passengers']) {'name': p['name'], if (p['seat'] != null) 'seat': p['seat']},
+          ],
+        if (i['booking_ref'] != null) 'booking_ref': i['booking_ref'],
       };
+
+  /// Trip dates the draft's tickets suggest, when they fall outside the trip.
+  (DateTime, DateTime)? _widerTrip(Draft d) {
+    final t = widget.store.trip;
+    return suggestTripDates(t.start, t.end, [
+      for (final i in d.items)
+        if (i['mode'] != null && i['ride_start'] != null)
+          (DateTime.parse(i['ride_start']), i['ride_end'] == null ? null : DateTime.parse(i['ride_end']), '${i['leg']}'),
+    ]);
+  }
+
+  Future<void> _widen((DateTime, DateTime) to) async {
+    final t = widget.store.trip;
+    try {
+      await updateTrip(t, t.name, t.budget, to.$1, to.$2, color: t.color);
+      t.row['start_date'] = isoDay(to.$1);
+      t.row['end_date'] = isoDay(to.$2);
+      await widget.store.load();
+      if (mounted) {
+        setState(() {});
+        toast(context, 'Trip now ${shortDate(to.$1)} to ${shortDate(to.$2)}.');
+      }
+    } catch (e) {
+      if (mounted) toast(context, failMessage('Trip dates not changed', e));
+    }
+  }
+
+  /// Members a ticket names, in the order on it.
+  List<String> _travellers(Json i) => [
+        for (final p in (i['passengers'] as List?) ?? const [])
+          if (p['member_id'] != null) p['member_id'] as String,
+      ];
 
   Future<void> _save() async {
     final d = draft!;
     try {
       if (d.items.isNotEmpty) await saveItems(widget.store.trip.id, d.key, d.items, d.source, d.filePath);
       // Saved once; a retry after a failure here does not add the items again (same key).
+      if (d.money.isNotEmpty) await saveMoney(widget.store.trip.id, d.key, d.money);
       if (d.plans.isNotEmpty) await widget.store.savePlans(d.plans);
       if (!mounted) return;
       _setDraft(null);
@@ -175,6 +283,7 @@ class ChatScreenState extends State<ChatScreen> {
       _say([
         if (d.items.isNotEmpty)
           'Saved ${d.items.length} ${d.items.length == 1 ? 'item' : 'items'}${due > 0 ? ', ${rupees(due)} due later' : ''}.',
+        if (d.money.isNotEmpty) 'Recorded ${d.money.length} money ${d.money.length == 1 ? 'entry' : 'entries'} (More, then Group).',
         if (n > 0) 'Plan saved for $n ${n == 1 ? 'day' : 'days'}.',
       ].join(' '));
       await widget.store.load();
@@ -263,6 +372,50 @@ class ChatScreenState extends State<ChatScreen> {
                         style: const TextStyle(color: C.muted)),
                   ),
                 ]),
+              if (i['passengers'] != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    [
+                      for (final p in i['passengers'])
+                        '${p['member_id'] != null ? widget.store.memberName(p['member_id']) : p['name']}'
+                            '${p['seat'] != null ? ' (${p['seat']})' : ''}',
+                    ].join(', ') +
+                        (i['booking_ref'] != null ? '. PNR ${i['booking_ref']}' : ''),
+                    style: const TextStyle(color: C.muted),
+                  ),
+                )
+              else if (i['booking_ref'] != null)
+                Text('Booking ${i['booking_ref']}', style: const TextStyle(color: C.muted)),
+              // Who travels is not who pays, so the split is offered, not made.
+              if (_travellers(i).length > 1 && i['split_ids'] == null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.group_outlined, size: 18),
+                    label: Text('Split between ${_travellers(i).map(widget.store.memberName).join(', ')}'),
+                    onPressed: () => setState(() => i['split_ids'] = _travellers(i)),
+                  ),
+                )
+              else if (i['split_ids'] != null && (i['split_ids'] as List).length > 1)
+                Row(children: [
+                  Expanded(
+                    child: Text(
+                      'Split between ${(i['split_ids'] as List).map((id) => widget.store.memberName(id)).join(', ')}, '
+                      '${rupees((i['amount_paise'] as int) ~/ (i['split_ids'] as List).length)} each'
+                      '${i['split_from_ticket'] == true ? ', as on the ticket' : ''}',
+                      style: const TextStyle(color: C.muted),
+                    ),
+                  ),
+                  // Someone may have paid for the others as a gift: one tap makes it yours alone.
+                  if (i['split_from_ticket'] == true)
+                    TextButton(
+                      onPressed: () => setState(() => i
+                        ..remove('split_ids')
+                        ..remove('split_from_ticket')),
+                      child: const Text('Don\'t split'),
+                    ),
+                ]),
               if (i['spent_on'] != null)
                 Text(
                     'Bought ${shortDate(DateTime.parse(i['spent_on']))}'
@@ -275,10 +428,41 @@ class ChatScreenState extends State<ChatScreen> {
                 Text('Looks like "${i['possible_duplicate']}" already saved. Discard if it is the same.',
                     style: const TextStyle(color: C.signal)),
             ],
+            if (d.money.isNotEmpty) ...[
+              if (d.items.isNotEmpty) const Divider(height: 20),
+              Text('Money between people', style: numerals(16)),
+              for (final x in d.money)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Row(children: [
+                    Expanded(child: Text(moneyLine(x, widget.store.memberName))),
+                    Text(rupees(x['amount_paise']), style: numerals(16)),
+                  ]),
+                ),
+              const SizedBox(height: 8),
+            ],
             if (d.plans.isNotEmpty) ..._planPreview(d),
+            if (_widerTrip(d) case final to?)
+              Container(
+                margin: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(color: C.sky, borderRadius: BorderRadius.circular(10)),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('This ticket runs outside the trip, '
+                      '${shortDate(widget.store.trip.start)} to ${shortDate(widget.store.trip.end)}.'),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () => _widen(to),
+                      child: Text('Change trip to ${shortDate(to.$1)} to ${shortDate(to.$2)}'),
+                    ),
+                  ),
+                ]),
+              ),
             Row(mainAxisAlignment: MainAxisAlignment.end, children: [
               TextButton(
                   onPressed: () {
+                    if (d.filePath != null) unawaited(removeBill(d.filePath!));
                     _setDraft(null);
                     _drain();
                   },

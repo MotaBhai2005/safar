@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { validate, validatePlans } from "../supabase/functions/_shared/validate.ts";
+import { guessMode, matchPassenger, pastCategories, nameScore, validate, validateMoney, validatePlans } from "../supabase/functions/_shared/validate.ts";
 import { toHalts } from "../supabase/functions/_shared/train.ts";
 
 const sql = (f) => readFileSync(new URL(`../supabase/migrations/${f}`, import.meta.url), "utf8");
@@ -14,13 +14,14 @@ async function database() {
   const db = new PGlite();
   // Minimal stand-ins for what Supabase provides.
   await db.exec(`
-    create role authenticated; create schema auth; create schema storage;
+    create role authenticated; create role anon; create role service_role;
+    create schema auth; create schema storage;
     create table auth.users (id uuid primary key);
     create function auth.uid() returns uuid language sql stable as
       $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
     create table storage.buckets (id text primary key, name text, public boolean,
       file_size_limit bigint, allowed_mime_types text[]);
-    create table storage.objects (bucket_id text, name text);
+    create table storage.objects (bucket_id text, name text, created_at timestamptz default now());
     create function storage.foldername(n text) returns text[] language sql as $$ select string_to_array(n,'/') $$;
     alter default privileges in schema public grant all on tables to authenticated;
     grant usage on schema public, auth to authenticated;
@@ -34,6 +35,12 @@ async function database() {
   await db.exec(sql("0006_categories.sql"));
   await db.exec(sql("0007_day_plans.sql"));
   await db.exec(sql("0008_rides_and_import.sql"));
+  await db.exec(sql("0009_manual_money.sql"));
+  await db.exec(sql("0010_money_from_chat.sql"));
+  await db.exec(sql("0011_orphan_bills.sql"));
+  await db.exec(sql("0013_passengers_and_wishlist.sql"));
+  await db.exec(sql("0014_set_splits.sql"));
+  // 0012 schedules the cleanup with pg_cron, pg_net and Vault, which PGlite does not have.
   return db;
 }
 const as = (db, uid) => db.exec(`reset role; set test.uid = '${uid}'; set role authenticated`);
@@ -84,7 +91,7 @@ test("validate converts rupees and refuses bad input", () => {
   assert.equal(out.items.length, 2);
   assert.equal(out.items[0].paid_paise, 50000);
   assert.equal(out.items[0].due_date, null);
-  assert.deepEqual(out.items[0].split_ids, ["m1", "m2"]);
+  assert.equal(out.items[0].split_ids, undefined); // no split was said, so nobody owes anything
   assert.equal(out.items[1].category, "other");
   assert.equal(out.items[1].possible_duplicate, "dinner");
   assert.equal(out.questions.length, 2);
@@ -409,4 +416,361 @@ test("validate ride dates: travel day apart from the day bought, arrival after i
     [undefined, "2026-12-27", undefined, "return", undefined],
     [undefined, undefined, undefined, "going", undefined], // no usable date: today is before the trip
   ]);
+});
+
+test("manual money and set_split: kinds checked, owner only", async () => {
+  const db = await database();
+  await as(db, A);
+  const trip = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Puri','2026-12-20','2026-12-23') returning id`,
+  )).rows[0].id;
+  const me = (await db.query(`select id from members`)).rows[0].id;
+  const kiran = (await db.query(`insert into members (trip_id,name) values ($1,'Kiran') returning id`, [trip])).rows[0].id;
+  const money = (kind, from, to, note) => db.query(
+    `insert into settlements (trip_id,from_member,to_member,amount_paise,kind,note) values ($1,$2,$3,50000,$4,$5)`,
+    [trip, from, to, kind, note]);
+  await money("gave", me, kiran, "cash at Puri");
+  await money("owes", kiran, me, null);
+  await assert.rejects(money("loan", me, kiran, null));
+  await assert.rejects(money("gave", me, me, null)); // nobody owes themselves
+  await assert.rejects(money("gave", me, kiran, "x".repeat(81)));
+  assert.equal((await db.query(`select kind from settlements where kind='settle'`)).rows.length, 0);
+
+  await db.query(`select save_items($1,'k',$2::jsonb)`, [trip, JSON.stringify([
+    { action: "add", label: "bus tickets", category: "travel", amount_paise: 90000 },
+  ])]);
+  const bus = (await db.query(`select id from expenses`)).rows[0].id;
+  assert.equal((await db.query(`select * from splits`)).rows.length, 0); // no split said: none made
+  await db.query(`select set_split($1,$2,$3::uuid[])`, [bus, kiran, [me, kiran]]);
+  assert.equal((await db.query(`select payer_id from expenses`)).rows[0].payer_id, kiran);
+  assert.equal((await db.query(`select * from splits`)).rows.length, 2);
+  await db.query(`select set_split($1,$2,$3::uuid[])`, [bus, me, []]);
+  assert.equal((await db.query(`select * from splits`)).rows.length, 0);
+
+  await as(db, B);
+  assert.equal((await db.query(`select * from settlements`)).rows.length, 0);
+  await assert.rejects(db.query(`select set_split($1,$2,$3::uuid[])`, [bus, kiran, [kiran]]), /expense not found/);
+});
+
+test("validate never assumes a split", () => {
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Kiran" }];
+  const out = validate({
+    questions: [],
+    items: [
+      { label: "hotel", category: "stay", total_rupees: 2000 },
+      { label: "taxi", category: "travel", total_rupees: 300, payer: "Kiran" },
+      { label: "bus", category: "travel", total_rupees: 900, payer: "Kiran", split_between: ["Me", "Kiran"] },
+    ],
+  }, members, [], "2026-12-17", undefined, [], undefined, { meId: "m1" });
+  assert.equal(out.items[0].split_ids, undefined);
+  assert.equal(out.items[1].split_ids, undefined);
+  assert.deepEqual(out.items[2].split_ids, ["m1", "m2"]);
+  assert.equal(out.questions.length, 1); // only Kiran's taxi: who shares it?
+  assert.match(out.questions[0], /Kiran paid for taxi/);
+});
+
+test("validateMoney: who gave, owes or paid back whom; only members", () => {
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Kiran" }];
+  const out = validateMoney({
+    money: [
+      { kind: "gave", who: "I", whom: "Kiran", amount_rupees: 500, note: "cash" },
+      { kind: "owes", who: "Kiran", whom: "Me", amount_rupees: 300 },
+      { kind: "paid_back", who: "kiran", whom: "Me", amount_rupees: 200 },
+      { kind: "gave", who: "Me", whom: "Asha", amount_rupees: 100 },
+      { kind: "gave", who: "Me", whom: "Me", amount_rupees: 100 },
+      { kind: "owes", who: "Kiran", whom: "Me" },
+      { kind: "borrowed", who: "Kiran", whom: "Me", amount_rupees: 50 },
+    ],
+  }, members, "m1");
+  assert.deepEqual(out.money, [
+    { kind: "gave", from_member: "m1", to_member: "m2", amount_paise: 50000, note: "cash" },
+    { kind: "owes", from_member: "m1", to_member: "m2", amount_paise: 30000 },
+    { kind: "settle", from_member: "m2", to_member: "m1", amount_paise: 20000 },
+  ]);
+  assert.equal(out.questions.length, 4);
+  assert.match(out.questions[0], /Asha is not in this trip/);
+});
+
+test("validate keeps a label's past category on new entries", () => {
+  const members = [{ id: "m1", name: "Me" }];
+  const out = validate({
+    questions: [],
+    items: [
+      { label: "Camphor", category: "shopping", total_rupees: 50 },
+      { label: "flowers", category: "shopping", total_rupees: 40 },
+      { label: "chai", category: "other", total_rupees: 20, expense_id: "e1" },
+    ],
+  }, members, [{ id: "e1", label: "chai", amount_paise: 2000, spent_on: "2026-12-17" }], "2026-12-17",
+  undefined, ["puja"], undefined, { past: { camphor: "puja", flowers: "gone", chai: "food" } });
+  assert.equal(out.items[0].category, "puja");
+  assert.equal(out.items[1].category, "shopping"); // a deleted category is not brought back
+  assert.equal(out.items[2].category, "other"); // a correction keeps what it says
+});
+
+test("save_money: saved once per key, owner only", async () => {
+  const db = await database();
+  await as(db, A);
+  const trip = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Puri','2026-12-20','2026-12-23') returning id`,
+  )).rows[0].id;
+  const me = (await db.query(`select id from members`)).rows[0].id;
+  const kiran = (await db.query(`insert into members (trip_id,name) values ($1,'Kiran') returning id`, [trip])).rows[0].id;
+  const items = JSON.stringify([
+    { from_member: me, to_member: kiran, amount_paise: 50000, kind: "gave", note: "cash" },
+    { from_member: me, to_member: kiran, amount_paise: 30000, kind: "owes" },
+  ]);
+  const save = (k) => db.query(`select save_money($1,$2,$3::jsonb)`, [trip, k, items]);
+  await save("k1");
+  await save("k1"); // Save tapped again after a dropped connection
+  assert.equal((await db.query(`select * from settlements`)).rows.length, 2);
+  await assert.rejects(db.query(`select save_money($1,'k2',$2::jsonb)`, [trip, JSON.stringify([
+    { from_member: me, to_member: kiran, amount_paise: 100, kind: "loan" },
+  ])]));
+  await as(db, B);
+  await assert.rejects(save("k3"), /not your trip/);
+  assert.equal((await db.query(`select * from settlements`)).rows.length, 0);
+});
+
+test("orphan_bills: only old bills no expense points at, service role only", async () => {
+  const db = await database();
+  await as(db, A);
+  const trip = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Puri','2026-12-20','2026-12-23') returning id`,
+  )).rows[0].id;
+  await db.query(`select save_items($1,'k',$2::jsonb,'photo',$3)`, [trip, JSON.stringify([
+    { action: "add", label: "hotel", category: "stay", amount_paise: 200000 },
+  ]), `${A}/saved.jpg`]);
+  await db.exec(`reset role;
+    insert into storage.objects (bucket_id, name, created_at) values
+      ('bills', '${A}/saved.jpg', now() - interval '30 days'),
+      ('bills', '${A}/never-saved.jpg', now() - interval '8 days'),
+      ('bills', '${A}/preview-open.jpg', now() - interval '12 hours'),
+      ('other', '${A}/not-a-bill.jpg', now() - interval '30 days');`);
+  await assert.rejects(as(db, A).then(() => db.query(`select * from orphan_bills(7)`)), /permission denied/);
+  await db.exec(`reset role; set role service_role`);
+  const rows = (await db.query(`select * from orphan_bills(7)`)).rows;
+  assert.deepEqual(rows.map((r) => r.name), [`${A}/never-saved.jpg`]);
+  assert.equal((await db.query(`select * from orphan_bills(0)`)).rows.length, 1); // never under a day
+});
+
+test("validate tickets: passengers matched to members, booking ref cleaned, nothing else kept", () => {
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Kiran" }, { id: "m3", name: "Asha" }];
+  const out = validate({
+    questions: [],
+    items: [{
+      label: "train Puri to Delhi", category: "travel", total_rupees: 3600, mode: "train",
+      booking_ref: "425-1234 567",
+      passengers: [
+        { name: "RUDRA N SAMANTARAY", seat: "S4 32 LB", age: 21 },
+        { name: "Kiran  Das", seat: "S4 33 MB" },
+        { name: "Someone Else" },
+        { name: "kiran das" },
+        { name: "" },
+      ],
+    }],
+  }, members, [], "2026-12-17", undefined, [], undefined, { meId: "m1", meName: "Rudra Samantaray" });
+  const t = out.items[0];
+  assert.equal(t.booking_ref, "4251234567");
+  assert.deepEqual(t.passengers, [
+    { name: "RUDRA N SAMANTARAY", seat: "S4 32 LB", member_id: "m1" }, // the profile name, with an initial
+    { name: "Kiran Das", seat: "S4 33 MB", member_id: "m2" },
+    { name: "Someone Else" },
+  ]);
+  assert.equal(t.split_ids, undefined); // someone on it is not on the trip: ask, do not split
+  assert.match(out.questions[0], /Someone Else is on the ticket but not matched/);
+});
+
+test("a group ticket is split between its travellers when every one is on the trip", () => {
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Kiran" }, { id: "m3", name: "Asha Rao" }];
+  const ticket = (passengers, extra = {}) => validate({
+    questions: [],
+    items: [{ label: "Train Puri to New Delhi", category: "travel", total_rupees: 5400, mode: "train", passengers, ...extra }],
+  }, members, [], "2026-12-17", undefined, [], undefined, { meId: "m1", meName: "Rudranarayan Samantaray" });
+
+  const all = ticket([{ name: "MR RUDRANARAYAN SAM" }, { name: "KIRAN KUMAR" }, { name: "MS ASHA RAO" }]);
+  assert.deepEqual(all.items[0].split_ids, ["m1", "m2", "m3"]);
+  assert.equal(all.items[0].split_from_ticket, true);
+  assert.equal(all.questions.length, 0);
+
+  // The message's own split wins over the ticket's travellers.
+  const mine = ticket([{ name: "Rudranarayan Samantaray" }, { name: "Kiran" }], { split_between: ["Me"] });
+  assert.deepEqual(mine.items[0].split_ids, ["m1"]);
+  assert.equal(mine.items[0].split_from_ticket, undefined);
+
+  // A ticket for one person is not a group ticket.
+  assert.equal(ticket([{ name: "Kiran" }]).items[0].split_ids, undefined);
+
+  // Without a profile name "Me" cannot be found, and the question says how to fix it.
+  const noName = validate({ questions: [], items: [{ label: "Bus", category: "travel", total_rupees: 900, mode: "bus",
+    passengers: [{ name: "Rudra Samantaray" }, { name: "Kiran" }] }] }, members, [], "2026-12-17", undefined, [], undefined, { meId: "m1" });
+  assert.equal(noName.items[0].split_ids, undefined);
+  assert.match(noName.questions[0], /add your name in Profile/);
+
+  // Two travellers taken for the same member: neither is used.
+  const twins = ticket([{ name: "Kiran Das" }, { name: "Kiran Rao" }]);
+  assert.deepEqual(twins.items[0].passengers.map((p) => p.member_id), [undefined, undefined]);
+});
+
+test("names: initials, titles, cut-off names and one-letter spellings fit; guesses do not", () => {
+  const s = nameScore;
+  assert.equal(s("RUDRA N SAMANTARAY", "Rudra Narayan Samantaray"), 4);
+  assert.equal(s("R N SAMANTARAY", "Rudra Samantaray"), 4);
+  assert.equal(s("RUDRA SAMANTRAY", "Rudra Samantaray"), 4); // one letter off
+  assert.equal(s("RUDRANARAYAN SAM", "Rudranarayan Samantaray"), 4); // IRCTC cut it short
+  assert.equal(s("Mr. Kiran Das", "Kiran"), 2);
+  assert.equal(s("SMT ASHA RAO", "Asha Rao"), 4);
+  assert.equal(s("ASHA PATEL", "Asha Rao"), 0); // another Asha
+  assert.equal(s("DAS KIRAN", "Kiran"), 1); // surname first: too weak to use
+  assert.equal(s("R", "Rudra"), 0);
+  assert.equal(s("Kiran", "K Das"), 0);
+  assert.equal(s("RAVI SAMANTARAY", "Rudra Samantaray"), 0);
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Ravi Samantaray" }];
+  assert.equal(matchPassenger("R SAMANTARAY", members, "m1", "Rudra Samantaray"), undefined); // Rudra or Ravi
+  assert.equal(matchPassenger("RAVI SAMANTARAY", members, "m1", "Rudra Samantaray"), "m2");
+});
+
+test("names in a message resolve the same way: I, the profile name, a full name", () => {
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Kiran" }];
+  const out = validate({ questions: [], items: [
+    { label: "dinner", category: "food", total_rupees: 800, payer: "Kiran Das", split_between: ["Rudra", "kiran"] },
+  ] }, members, [], "2026-12-17", undefined, [], undefined, { meId: "m1", meName: "Rudra Samantaray" });
+  assert.equal(out.items[0].payer_id, "m2");
+  assert.deepEqual(out.items[0].split_ids, ["m1", "m2"]);
+  const money = validateMoney({ money: [{ kind: "gave", who: "main", whom: "Kiran Das", amount_rupees: 500 }] }, members, "m1");
+  assert.deepEqual(money.money, [{ kind: "gave", from_member: "m1", to_member: "m2", amount_paise: 50000 }]);
+});
+
+test("save_items keeps passengers and booking ref; wishlist is the owner's only", async () => {
+  const db = await database();
+  await as(db, A);
+  const trip = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Puri','2026-12-20','2026-12-23') returning id`,
+  )).rows[0].id;
+  const save = (k, items) => db.query(`select save_items($1,$2,$3::jsonb)`, [trip, k, JSON.stringify(items)]);
+  await save("k1", [{ action: "add", label: "train", category: "travel", amount_paise: 360000,
+    passengers: [{ name: "Kiran Das", seat: "S4 33" }], booking_ref: "4251234567" }]);
+  const row = (await db.query(`select id, passengers, booking_ref from expenses`)).rows[0];
+  assert.deepEqual(row.passengers, [{ name: "Kiran Das", seat: "S4 33" }]);
+  assert.equal(row.booking_ref, "4251234567");
+  await save("k2", [{ action: "update", expense_id: row.id, label: "train", category: "travel", amount_paise: 370000 }]);
+  assert.equal((await db.query(`select booking_ref from expenses`)).rows[0].booking_ref, "4251234567"); // kept
+  await assert.rejects(save("k3", [{ action: "add", label: "x", category: "other", amount_paise: 100,
+    passengers: Array.from({ length: 13 }, (_, i) => ({ name: `p${i}` })) }]));
+
+  const wish = (label, extra = {}) => db.query(
+    `insert into wishlist_items (trip_id,label,estimate_paise,expense_id) values ($1,$2,$3,$4) returning id`,
+    [trip, label, extra.estimate ?? null, extra.expense ?? null]);
+  const w = (await wish("rafting", { estimate: 150000, expense: row.id })).rows[0].id;
+  await wish("peda");
+  await assert.rejects(wish(""));
+  await assert.rejects(wish("free", { estimate: 0 }));
+
+  await as(db, B);
+  assert.equal((await db.query(`select * from wishlist_items`)).rows.length, 0);
+  assert.equal((await db.query(`update wishlist_items set done = true returning id`)).rows.length, 0);
+  const other = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Mine','2026-12-20','2026-12-23') returning id`,
+  )).rows[0].id;
+  await assert.rejects(db.query(`insert into wishlist_items (trip_id,label) values ($1,'x')`, [trip]));
+  // Linking another trip's expense is refused.
+  await assert.rejects(db.query(`insert into wishlist_items (trip_id,label,expense_id) values ($1,'x',$2)`, [other, row.id]));
+
+  await as(db, A);
+  await db.query(`delete from expenses where id=$1`, [row.id]);
+  assert.equal((await db.query(`select expense_id from wishlist_items where id=$1`, [w])).rows[0].expense_id, null);
+  await db.query(`delete from trips where id=$1`, [trip]);
+  assert.equal((await db.query(`select * from wishlist_items`)).rows.length, 0);
+});
+
+test("found in the live run: corrections of paid entries, and rides with no mode", () => {
+  const members = [{ id: "m1", name: "Me" }];
+  const existing = [
+    { id: "e1", label: "auto", amount_paise: 15000, spent_on: "2026-12-27", paid_paise: 15000 },
+    { id: "e2", label: "hotel", amount_paise: 200000, spent_on: "2026-12-27", paid_paise: 50000 },
+  ];
+  const out = validate({ questions: [], items: [
+    // The reader copied the old total as paid: it was paid in full, so it still is.
+    { expense_id: "e1", label: "auto", category: "travel", total_rupees: 120, paid_rupees: 150 },
+    // With a due still open, paying more than the new total is a real question.
+    { expense_id: "e2", label: "hotel", category: "stay", total_rupees: 400, paid_rupees: 500 },
+    { label: "cab", category: "travel", total_rupees: 400 },
+    { label: "jeep safari", category: "tickets", total_rupees: 3000 },
+    { label: "petrol", category: "travel", total_rupees: 500 },
+  ] }, members, existing, "2026-12-27", undefined, [], undefined, { meId: "m1" });
+  assert.deepEqual([out.items[0].amount_paise, out.items[0].paid_paise], [12000, 12000]);
+  assert.equal(out.items.length, 4); // the hotel asks instead
+  assert.match(out.questions[0], /already paid for hotel/);
+  assert.equal(out.items[1].mode, "taxi");
+  assert.equal(out.items[2].mode, undefined); // a safari is not a ride
+  assert.equal(out.items[3].mode, undefined); // petrol: travel, but no ride words
+  assert.equal(guessMode("Rapido bike to station"), "bike");
+  assert.equal(guessMode("e-rickshaw"), "auto");
+  assert.equal(guessMode("Ola to airport"), "taxi");
+  assert.equal(guessMode("autograph book"), undefined);
+});
+
+test("past categories: the most used for a label wins, the newest breaks a tie", () => {
+  const rows = [ // newest first
+    { label: "Water bottle", category: "hygiene" },
+    { label: "water bottle", category: "food" },
+    { label: "Water Bottle ", category: "food" },
+    { label: "chai", category: "other" },
+    { label: "chai", category: "food" },
+    { label: "", category: "food" },
+  ];
+  assert.deepEqual(pastCategories(rows), { "water bottle": "food", chai: "other" });
+  assert.deepEqual(Object.keys(pastCategories(rows, 1)), ["water bottle"]);
+});
+
+test("typed messages: a split or payer the words never state is dropped; before the trip is kept", () => {
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Kiran" }, { id: "m3", name: "Asha Rao" }];
+  const run = (text, item) => validate({ questions: [], items: [item] }, members, [], "2026-12-27",
+    "2026-12-26", [], "2026-12-31", { meId: "m1", meName: "Rudra Samantaray", text });
+  // Live run: the reader split this between everyone and lost "before the trip".
+  const t = run("booked the train tickets before the trip for 3600", {
+    label: "train tickets", category: "travel", total_rupees: 3600, mode: "train",
+    payer: "Kiran", split_between: ["Me", "Kiran", "Asha Rao"],
+  }).items[0];
+  assert.equal(t.split_ids, undefined);
+  assert.equal(t.payer_id, undefined);
+  assert.equal(t.spent_on, "2026-12-25");
+  // Said in words: kept.
+  assert.deepEqual(run("dinner 840 split with Kiran", { label: "dinner", category: "food", total_rupees: 840,
+    split_between: ["Me", "Kiran"] }).items[0].split_ids, ["m1", "m2"]);
+  assert.deepEqual(run("momos 600 for all of us", { label: "momos", category: "food", total_rupees: 600,
+    split_between: ["Me", "Kiran", "Asha Rao"] }).items[0].split_ids, ["m1", "m2", "m3"]);
+  assert.equal(run("Asha paid 300 auto", { label: "auto", category: "travel", total_rupees: 300, payer: "Asha Rao" })
+    .items[0].payer_id, "m3");
+  // A bill or ticket (no typed text) keeps what the reader found on it.
+  const bill = validate({ questions: [], items: [{ label: "dinner", category: "food", total_rupees: 900, split_between: ["Me", "Kiran"] }] },
+    members, [], "2026-12-27", undefined, [], undefined, { meId: "m1" });
+  assert.deepEqual(bill.items[0].split_ids, ["m1", "m2"]);
+});
+
+test("set_splits: many at once, undo restores, owner only", async () => {
+  const db = await database();
+  await as(db, A);
+  const trip = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Harshil','2026-12-17','2026-12-27') returning id`,
+  )).rows[0].id;
+  const me = (await db.query(`select id from members`)).rows[0].id;
+  const raj = (await db.query(`insert into members (trip_id,name) values ($1,'Raj') returning id`, [trip])).rows[0].id;
+  await db.query(`select save_items($1,'k',$2::jsonb)`, [trip, JSON.stringify([
+    { action: "add", label: "taxi", category: "travel", amount_paise: 83500, split_ids: [me, raj] },
+    { action: "add", label: "chai", category: "food", amount_paise: 3000, split_ids: [me, raj] },
+  ])]);
+  const ids = (await db.query(`select id from expenses order by label`)).rows.map((r) => r.id);
+  const n = (await db.query(`select set_splits($1,$2::jsonb) n`, [trip, JSON.stringify(ids.map((e) => ({ expense: e, members: [] })))])).rows[0].n;
+  assert.equal(n, 2);
+  assert.equal((await db.query(`select * from splits`)).rows.length, 0);
+  await db.query(`select set_splits($1,$2::jsonb)`, [trip, JSON.stringify([{ expense: ids[1], members: [me, raj] }])]);
+  assert.equal((await db.query(`select * from splits where expense_id=$1`, [ids[1]])).rows.length, 2); // undo
+
+  await as(db, B);
+  await assert.rejects(db.query(`select set_splits($1,$2::jsonb)`, [trip, JSON.stringify([{ expense: ids[0], members: [] }])]), /not your trip/);
+  const other = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Mine','2026-12-17','2026-12-27') returning id`)).rows[0].id;
+  await assert.rejects(db.query(`select set_splits($1,$2::jsonb)`, [other, JSON.stringify([{ expense: ids[1], members: [] }])]), /expense not found/);
+  await as(db, A);
+  assert.equal((await db.query(`select * from splits`)).rows.length, 2);
 });
