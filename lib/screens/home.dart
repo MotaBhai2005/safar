@@ -6,8 +6,8 @@ import 'chat.dart';
 import 'dashboard.dart';
 import 'dues.dart';
 import 'journey.dart';
-import 'group.dart';
 import 'money_view.dart';
+import 'more.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen(this.trip, {super.key, this.shared});
@@ -119,7 +119,7 @@ class _HomeState extends State<HomeScreen> {
             MoneyScreen(store),
             ChatScreen(store, key: chat, onDraft: (v) => setState(() => hasDraft = v)),
             store.loading ? const Center(child: CircularProgressIndicator()) : JourneyTab(store),
-            GroupScreen(store),
+            MoreScreen(store),
           ]),
           bottomNavigationBar: NavigationBar(
             selectedIndex: tab,
@@ -129,7 +129,7 @@ class _HomeState extends State<HomeScreen> {
               NavigationDestination(icon: Icon(Icons.account_balance_wallet_outlined), label: 'Money'),
               NavigationDestination(icon: Icon(Icons.chat_bubble_outline), label: 'Chat'),
               NavigationDestination(icon: Icon(Icons.train_outlined), label: 'Journey'),
-              NavigationDestination(icon: Icon(Icons.group_outlined), label: 'Group'),
+              NavigationDestination(icon: Icon(Icons.more_horiz), label: 'More'),
             ],
           ),
         ),

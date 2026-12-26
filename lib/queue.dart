@@ -129,13 +129,17 @@ class Outbox {
   }
 }
 
+/// The save key money from an op gets on the server ([saveMoney] adds the item number).
+String moneyKey(String opId) => 'manual:$opId:1';
+
 /// The id a settlement made offline has on the phone until it is sent.
 String localMoneyId(String opId) => 'local:$opId';
 
 /// Shows a waiting change on the phone's copy of the trip, as the server will once it is sent.
 /// Kinds: due_paid {expense}; money {from, to, paise, money_kind, note}; delete_money {money};
 /// split {expense, payer, members}; category {expense, category}; delete_expense {expense};
-/// edit {expense, label, paise, paid, due_date}: a new label and amount, and what is paid of it.
+/// edit {expense, label, paise, paid, due_date}: a new label and amount, and what is paid of it;
+/// due_unpaid {expense} and delete_money_key {key}: undoing Mark paid and recorded money.
 void applyOp(Map<String, dynamic> op, List<Map<String, dynamic>> expenses, List<Map<String, dynamic>> settlements) {
   Map<String, dynamic>? expense() {
     for (final e in expenses) {
@@ -159,12 +163,21 @@ void applyOp(Map<String, dynamic> op, List<Map<String, dynamic>> expenses, List<
       settlements.add({
         'id': localMoneyId(op['id']), 'from_member': op['from'], 'to_member': op['to'],
         'amount_paise': op['paise'], 'kind': op['money_kind'], 'note': op['note'], 'pending': true,
+        'client_key': moneyKey(op['id']),
         // Dated the day it was made, as the server dates it when sent (the same day, mostly).
         'paid_on': op['made_on'] ?? DateTime.now().toIso8601String().substring(0, 10),
         'created_at': op['made_at'] ?? DateTime.now().toIso8601String(),
       });
     case 'delete_money':
       settlements.removeWhere((s) => s['id'] == op['money']);
+    case 'delete_money_key':
+      settlements.removeWhere((s) => s['client_key'] == op['key']);
+    case 'due_unpaid':
+      final e = expense();
+      final d = e?['dues'];
+      for (final x in d is List ? d : [if (d is Map) d]) {
+        (x as Map)['settled'] = false;
+      }
     case 'split':
       final e = expense();
       if (e != null) {

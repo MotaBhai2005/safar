@@ -3,8 +3,6 @@ import 'package:flutter/material.dart';
 import '../data.dart';
 import '../money.dart';
 import '../theme.dart';
-import 'journal.dart';
-import 'wishlist.dart';
 import 'report.dart';
 
 /// The Home tab. Order follows how often each thing is needed.
@@ -261,22 +259,6 @@ class _DashboardState extends State<Dashboard> {
                     'Busy days then get more of the budget.', style: TextStyle(color: C.muted)),
               ),
             _days(),
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Panel(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Column(children: [
-                  _tile(
-                      icon: Icons.auto_stories_outlined, fg: C.navy, bg: C.sky,
-                      title: 'Journal', subtitle: 'Write about the trip and keep its photos',
-                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => JournalScreen(s)))),
-                  _tile(
-                      icon: Icons.checklist_rtl, fg: C.navy, bg: C.sky,
-                      title: 'Wishlist', subtitle: 'Things to buy or do, ticked off into spending',
-                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => WishlistScreen(s)))),
-                ]),
-              ),
-            ),
             _heading('Recent activity',
                 action: TextButton(onPressed: widget.onSeeAll, child: const Text('See all'))),
             if (recent.isEmpty)

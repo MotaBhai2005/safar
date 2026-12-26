@@ -283,7 +283,7 @@ class ChatScreenState extends State<ChatScreen> {
       _say([
         if (d.items.isNotEmpty)
           'Saved ${d.items.length} ${d.items.length == 1 ? 'item' : 'items'}${due > 0 ? ', ${rupees(due)} due later' : ''}.',
-        if (d.money.isNotEmpty) 'Recorded ${d.money.length} money ${d.money.length == 1 ? 'entry' : 'entries'} in Group.',
+        if (d.money.isNotEmpty) 'Recorded ${d.money.length} money ${d.money.length == 1 ? 'entry' : 'entries'} (More, then Group).',
         if (n > 0) 'Plan saved for $n ${n == 1 ? 'day' : 'days'}.',
       ].join(' '));
       await widget.store.load();

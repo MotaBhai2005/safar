@@ -23,10 +23,16 @@ class DuesScreen extends StatelessWidget {
             subtitle: Text('Due ${TripStore.dueOf(e)!['due_date'] ?? 'date not set'} of ${rupees(e['amount_paise'])}'),
             trailing: TextButton(
               onPressed: () async {
+                final owed = TripStore.outstanding(e);
                 try {
                   await store.markDuePaid(e);
-                } catch (e) {
-                  if (context.mounted) toast(context, failMessage('Not updated', e));
+                  final op = store.lastChange;
+                  if (op != null && context.mounted) {
+                    toastUndo(context, '${e['label']}: ${rupees(owed)} marked paid.',
+                        () => store.undo(op));
+                  }
+                } catch (err) {
+                  if (context.mounted) toast(context, failMessage('Not updated', err));
                 }
               },
               child: const Text('Mark paid'),

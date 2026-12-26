@@ -144,28 +144,36 @@ class _WishlistState extends State<WishlistScreen> {
     );
     if (choice == 'tick') await _guard('Not ticked', () => updateWish(w['id'], {'done': true}));
     if (choice == 'buy') {
-      await _guard('Not recorded', () => buyWish(store, w, parseAmount(amount.text)!, category));
-      if (mounted) toast(context, '${w['label']} saved as an expense.');
+      final paise = parseAmount(amount.text)!;
+      String? expense;
+      await _guard('Not recorded', () async => expense = await buyWish(store, w, paise, category));
+      if (expense != null && mounted) {
+        toastUndo(context, '${w['label']}: ${rupees(paise)} added to today\'s spending.', () => _guard('Not undone',
+            () => untickWish(store, {...w, 'expense_id': expense}, deleteExpense: true)));
+      }
     }
   }
 
   Future<void> _untick(Json w) async {
-    final linked = w['expense_id'] != null;
-    if (linked) {
-      final ok = await showDialog<bool>(
+    final expense = store.expenses.where((e) => e['id'] == w['expense_id']).firstOrNull;
+    var drop = false;
+    if (expense != null) {
+      final pick = await showDialog<String>(
         context: context,
         builder: (context) => AlertDialog(
           title: Text('Not done: ${w['label']}?'),
-          content: const Text('Its expense stays saved. Delete it on the Money tab if it was a mistake.'),
+          content: Text('It was recorded as ${rupees(expense['amount_paise'])} of spending.'),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Keep it done')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Mark not done')),
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(context, 'keep'), child: const Text('Keep the spending')),
+            FilledButton(onPressed: () => Navigator.pop(context, 'drop'), child: const Text('Remove the spending too')),
           ],
         ),
       );
-      if (ok != true) return;
+      if (pick == null) return;
+      drop = pick == 'drop';
     }
-    await _guard('Not changed', () => updateWish(w['id'], {'done': false, 'expense_id': null}));
+    await _guard('Not changed', () => untickWish(store, w, deleteExpense: drop));
   }
 
   Widget _row(Json w) {

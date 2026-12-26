@@ -198,20 +198,25 @@ class _MoneyState extends State<MoneyScreen> {
   Widget _entry(BuildContext context, Json e, {required bool showDate}) => Dismissible(
         key: ValueKey(e['id']),
         direction: DismissDirection.endToStart,
-        confirmDismiss: (_) => showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: Text('Delete ${e['label']}?'),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Keep')),
-              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Delete')),
-            ],
-          ),
+        background: Container(
+          alignment: Alignment.centerRight,
+          padding: const EdgeInsets.only(right: 20),
+          color: C.signalSoft,
+          child: const Icon(Icons.delete_outline, color: C.signal, semanticLabel: 'Delete'),
         ),
+        // Deleted at once with Undo; the server delete waits until the Undo bar has gone.
         onDismissed: (_) {
           final id = e['id'];
-          store.expenses.removeWhere((x) => x['id'] == id);
-          _guard(context, () => store.deleteExpense(id));
+          setState(() => store.expenses.removeWhere((x) => x['id'] == id));
+          final s = store;
+          toastUndo(context, '${e['label']} deleted.', s.load, onClosed: () async {
+            try {
+              await s.deleteExpense(id);
+            } catch (err) {
+              debugPrint('delete failed: $err');
+              await s.load(); // it comes back, rather than seeming gone
+            }
+          });
         },
         child: ListTile(
           contentPadding: EdgeInsets.zero,

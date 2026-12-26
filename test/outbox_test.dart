@@ -72,4 +72,19 @@ void main() {
              'paid': 220000, 'due_date': '2027-01-03'}, expenses, []);
     expect(expenses[0]['dues'], isEmpty);
   });
+
+  test('undo: a due paid opens again, and money recorded (even offline) goes by its key', () {
+    final expenses = <Map<String, dynamic>>[
+      {'id': 'e1', 'dues': [{'settled': false, 'total_paise': 200000, 'advance_paise': 50000}]},
+    ];
+    final settlements = <Map<String, dynamic>>[];
+    applyOp({'id': 'o1', 'kind': 'due_paid', 'expense': 'e1'}, expenses, settlements);
+    applyOp({'id': 'o2', 'kind': 'due_unpaid', 'expense': 'e1'}, expenses, settlements);
+    expect((expenses[0]['dues'] as List).single['settled'], isFalse);
+    applyOp({'id': 'o3', 'kind': 'money', 'from': 'k', 'to': 'me', 'paise': 100, 'money_kind': 'settle'}, expenses, settlements);
+    settlements.add({'id': 's9', 'client_key': moneyKey('other')});
+    expect(settlements.first['client_key'], moneyKey('o3'));
+    applyOp({'id': 'o4', 'kind': 'delete_money_key', 'key': moneyKey('o3')}, expenses, settlements);
+    expect(settlements.map((s) => s['id']), ['s9']);
+  });
 }

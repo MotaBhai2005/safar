@@ -20,6 +20,43 @@ class GroupScreen extends StatelessWidget {
     }
   }
 
+  /// Records a suggested payment as made, with Undo.
+  Future<void> _markPaid(BuildContext context, Transfer t) async {
+    final before = store.lastChange;
+    await _guard(context, () => store.addSettlement(t));
+    final op = store.lastChange;
+    if (op == null || identical(op, before) || !context.mounted) return;
+    toastUndo(context, '${store.memberName(t.from)} paid ${store.memberName(t.to)} ${rupees(t.paise)}.',
+        () => store.undo(op));
+  }
+
+  /// Opens a UPI app with the payment filled in; on coming back, asks whether it went through
+  /// and marks it paid, so the payment is never left unrecorded.
+  Future<void> _payByUpi(BuildContext context, Transfer t) async {
+    final to = store.members.firstWhere((m) => m['id'] == t.to);
+    bool opened;
+    try {
+      opened = await launchUrl(upiLink(to['upi_id'], to['name'], t.paise, store.trip.name),
+          mode: LaunchMode.externalApplication);
+    } catch (_) {
+      opened = false;
+    }
+    if (!context.mounted) return;
+    if (!opened) return toast(context, 'No UPI app found. Pay another way, then tap Mark paid.');
+    final paid = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Did ${rupees(t.paise)} go to ${to['name']}?'),
+        content: const Text('Only if the UPI app said the payment was successful.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Not yet')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Yes, mark paid')),
+        ],
+      ),
+    );
+    if (paid == true && context.mounted) await _markPaid(context, t);
+  }
+
   Future<void> _addPerson(BuildContext context) async {
     final name = TextEditingController(), upi = TextEditingController();
     final ok = await showDialog<bool>(
@@ -101,7 +138,12 @@ class GroupScreen extends StatelessWidget {
       ),
     );
     if (ok != true || !context.mounted) return;
+    final before = store.lastChange;
     await _guard(context, () => store.addMoney(kind, from, to, parseAmount(amount.text)!, note.text));
+    final op = store.lastChange;
+    if (op != null && !identical(op, before) && context.mounted) {
+      toastUndo(context, 'Recorded ${rupees(op['paise'])}.', () => store.undo(op));
+    }
   }
 
   String _describe(Json s) => moneyLine(s, store.memberName);
@@ -124,17 +166,10 @@ class GroupScreen extends StatelessWidget {
             Row(mainAxisAlignment: MainAxisAlignment.end, children: [
               if (store.members.any((m) => m['id'] == t.to && m['upi_id'] != null))
                 TextButton(
-                  onPressed: () => _guard(context, () async {
-                    final to = store.members.firstWhere((m) => m['id'] == t.to);
-                    final ok = await launchUrl(upiLink(to['upi_id'], to['name'], t.paise, store.trip.name),
-                        mode: LaunchMode.externalApplication);
-                    if (!ok) throw StateError('no UPI app');
-                  }),
-                  child: const Text('Open UPI app'),
+                  onPressed: () => _payByUpi(context, t),
+                  child: const Text('Pay by UPI'),
                 ),
-              FilledButton(
-                  onPressed: () => _guard(context, () => store.addSettlement(t)),
-                  child: const Text('Mark paid')),
+              FilledButton(onPressed: () => _markPaid(context, t), child: const Text('Mark paid')),
             ]),
           ]),
         ),

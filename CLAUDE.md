@@ -27,6 +27,8 @@ Full requirements (R1-R19) and tasks (T01-T33) are in `docs/SPEC.md`.
 - `lib/queue.dart`: offline message queue.
 - `lib/export.dart`: all-trips CSV and Excel export. `lib/importer.dart`: CSV and Excel import.
 - `lib/screens/`: login, trips, home, chat, dues, money_view, charts (ring and line, fl_chart), train.
+  The trip's tabs: Home, Money, Chat, Journey, More (`more.dart`: Group, Journal, Wishlist, each
+  with a one-line status).
 - `supabase/migrations/`: schema, row security, `save_items` RPC.
 - `supabase/functions/`: `parse` (Gemini), `train` (RailRadar), `geocode` (OpenStreetMap), `delete-account`,
   `cleanup-bills` (nightly, pg_cron, shared secret; no JWT).
@@ -145,6 +147,11 @@ Copy is plain, sentence case, and buttons say what they do.
   phone at once (money as "waiting to send"), wait per trip in order, and are sent on load and
   when the connection returns. Each is safe to resend (money by `save_money`'s key). One the
   server refuses is dropped and the user told. The trip bar shows how many wait.
+- Close the loop, little friction: actions finish with Undo instead of "are you sure"
+  (`toastUndo`): deleting an entry (sent once the bar goes), Mark paid on dues and in Group,
+  Record money (`TripStore.undo`: a waiting change is dropped, a sent one reversed), buying a
+  wish. Pay by UPI asks on return whether it went through and marks it paid. Unticking a
+  bought wish offers to remove its spending.
 - Unsaved bills: chat removes a bill's upload when it gives no preview, fails, or is
   discarded. Nightly, `cleanup-bills` removes any bill no expense points at after 7 days
   (`orphan_bills`), for uploads the phone could not delete.

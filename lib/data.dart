@@ -60,6 +60,9 @@ class TripStore extends ChangeNotifier {
   /// Waiting changes the server refused when they were sent, for the screen to tell the user.
   final List<String> syncProblems = [];
   bool _draining = false;
+
+  /// The last change made, so the screen can offer to undo it ([undo]).
+  Json? lastChange;
   StreamSubscription<List<ConnectivityResult>>? _net;
 
   String get _cacheKey => 'trip_${trip.id}';
@@ -148,6 +151,7 @@ class TripStore extends ChangeNotifier {
         'category' => 'A category changed offline was not saved',
         'delete_expense' => 'An entry deleted offline was not deleted',
         'edit' => 'An amount changed offline was not saved',
+        'due_unpaid' || 'delete_money_key' => 'An undo made offline was not saved',
         _ => 'A change made offline was not saved',
       };
 
@@ -163,6 +167,10 @@ class TripStore extends ChangeNotifier {
         ]);
       case 'delete_money':
         await db.from('settlements').delete().eq('id', op['money']);
+      case 'delete_money_key':
+        await db.from('settlements').delete().eq('trip_id', trip.id).eq('client_key', op['key']);
+      case 'due_unpaid':
+        await db.from('dues').update({'settled': false}).eq('expense_id', op['expense']);
       case 'split':
         await db.rpc('set_split', params: {'p_expense': op['expense'], 'p_payer': op['payer'], 'p_members': op['members']});
       case 'category':
@@ -185,6 +193,7 @@ class TripStore extends ChangeNotifier {
   /// the server refuses throws, as before.
   Future<bool> _change(Json op) async {
     op['id'] = newKey();
+    lastChange = op;
     final now = DateTime.now();
     op['made_on'] = now.toIso8601String().substring(0, 10);
     op['made_at'] = now.toUtc().toIso8601String();
@@ -354,6 +363,22 @@ class TripStore extends ChangeNotifier {
   Future<void> addMember(String name, String upi) async {
     await db.from('members').insert({'trip_id': trip.id, 'name': name, 'upi_id': upi.isEmpty ? null : upi});
     await load();
+  }
+
+  /// Takes back a change: one still waiting is simply dropped; one sent is reversed. Only
+  /// Mark paid and recorded money can be undone this way.
+  Future<void> undo(Json op) async {
+    if ((await outbox.all()).any((o) => o['id'] == op['id'])) {
+      await outbox.remove(op['id']);
+      await load();
+      return;
+    }
+    switch (op['kind']) {
+      case 'due_paid':
+        await _change({'kind': 'due_unpaid', 'expense': op['expense']});
+      case 'money':
+        await _change({'kind': 'delete_money_key', 'key': moneyKey(op['id'])});
+    }
   }
 
   Future<bool> markDuePaid(Json expense) => _change({'kind': 'due_paid', 'expense': expense['id']});
@@ -595,7 +620,7 @@ Future<void> deleteWish(String id) async {
 
 /// Records a wish as bought: an expense today for [paise] in [category], linked to the wish.
 /// The save key comes from the wish, so doing it twice records one expense.
-Future<void> buyWish(TripStore store, Json wish, int paise, String category) async {
+Future<String?> buyWish(TripStore store, Json wish, int paise, String category) async {
   final key = 'wish:${wish['id']}';
   await saveItems(store.trip.id, key, [
     {'action': 'add', 'label': wish['label'], 'category': category, 'amount_paise': paise, 'paid_paise': paise},
@@ -603,4 +628,12 @@ Future<void> buyWish(TripStore store, Json wish, int paise, String category) asy
   final row = await db.from('expenses').select('id').eq('trip_id', store.trip.id).eq('client_key', '$key:1').maybeSingle();
   await updateWish(wish['id'], {'done': true, 'expense_id': row?['id']});
   await store.load();
+  return row?['id'];
+}
+
+/// Takes a wish back to not done; with [deleteExpense], its recorded expense goes too.
+Future<void> untickWish(TripStore store, Json wish, {required bool deleteExpense}) async {
+  final id = wish['expense_id'] as String?;
+  await updateWish(wish['id'], {'done': false, 'expense_id': null});
+  if (deleteExpense && id != null) await store.deleteExpense(id);
 }
