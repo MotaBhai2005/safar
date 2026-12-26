@@ -422,3 +422,65 @@ String moneyLine(Map m, String Function(String id) name) {
   };
   return m['note'] == null ? what : '$what, ${m['note']}';
 }
+
+/// Filters on the Money tab, combined: a day range, some categories, and leaving out what was
+/// bought before the trip. An empty [categories] means every category.
+class SpendFilter {
+  const SpendFilter({this.from, this.to, this.categories = const {}, this.skipBefore = false});
+  final DateTime? from, to;
+  final Set<String> categories;
+  final bool skipBefore;
+
+  bool get active => from != null || to != null || categories.isNotEmpty || skipBefore;
+
+  /// Whether an expense paid on [day] in [category] shows. [from] and [to] include their days.
+  bool shows(DateTime day, String category, DateTime tripStart) {
+    final d = _day(day);
+    if (skipBefore && beforeTrip(d, tripStart)) return false;
+    if (from != null && d.isBefore(_day(from!))) return false;
+    if (to != null && d.isAfter(_day(to!))) return false;
+    return categories.isEmpty || categories.contains(category);
+  }
+
+  SpendFilter copyWith({DateTime? from, DateTime? to, bool clearDates = false, Set<String>? categories, bool? skipBefore}) =>
+      SpendFilter(
+        from: clearDates ? null : (from ?? this.from),
+        to: clearDates ? null : (to ?? this.to),
+        categories: categories ?? this.categories,
+        skipBefore: skipBefore ?? this.skipBefore,
+      );
+}
+
+/// Trip dates a ticket suggests: a journey there that leaves before the trip starts moves the
+/// start back to it, a journey back that ends after the trip moves the end on. Only ever
+/// widens the trip, by at most 30 days each way (more is likely a misread date). Null when the
+/// trip already covers every ticket. Rides are (travel day, arrival day or null, leg).
+(DateTime, DateTime)? suggestTripDates(DateTime start, DateTime end, Iterable<(DateTime, DateTime?, String)> rides) {
+  var s = _day(start), e = _day(end);
+  for (final (go, arrive, leg) in rides) {
+    final g = _day(go), a = _day(arrive ?? go);
+    if (leg == 'going' && g.isBefore(s) && _day(start).difference(g).inDays <= 30) s = g;
+    if (leg == 'return' && a.isAfter(e) && a.difference(_day(end)).inDays <= 30) e = a;
+  }
+  if (s == _day(start) && e == _day(end)) return null;
+  return (DateTime(s.year, s.month, s.day), DateTime(e.year, e.month, e.day));
+}
+
+/// A wishlist line typed quickly: "Rafting at Shivpuri 1500" is the label and ₹1,500 as the
+/// estimate; "₹200 peda" and "peda rs 200" too. No amount, no estimate.
+({String label, int? paise}) parseWish(String text) {
+  final t = text.trim().replaceAll(RegExp(r'\s+'), ' ');
+  final money = r'(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(?:rs\.?|rupees|/-)?';
+  for (final (re, label, amount) in [
+    (RegExp('^(.*?)[\\s,:-]+$money\$', caseSensitive: false), 1, 2),
+    (RegExp('^(?:₹|rs\\.?|inr)\\s*(\\d[\\d,]*(?:\\.\\d{1,2})?)\\s+(.+)\$', caseSensitive: false), 2, 1),
+  ]) {
+    final m = re.firstMatch(t);
+    if (m == null) continue;
+    final l = m.group(label)!.trim();
+    final v = double.tryParse(m.group(amount)!.replaceAll(',', ''));
+    if (l.isEmpty || v == null || v <= 0 || v > 10000000) continue;
+    return (label: l.length > 80 ? l.substring(0, 80).trim() : l, paise: (v * 100).round());
+  }
+  return (label: t.length > 80 ? t.substring(0, 80).trim() : t, paise: null);
+}

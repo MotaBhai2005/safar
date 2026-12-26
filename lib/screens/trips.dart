@@ -14,6 +14,9 @@ import 'report.dart';
 import 'wallet.dart';
 import '../journal.dart' show Journal;
 import 'journal.dart' show JournalScreen;
+import 'wishlist.dart' show WishlistScreen;
+import 'categories.dart' show CategoriesScreen;
+import 'profile.dart';
 import '../wallet.dart' show Wallet;
 import '../main.dart';
 import '../money.dart';
@@ -140,7 +143,8 @@ class _TripsState extends State<TripsScreen> {
           'colour' => _changeColor(t),
           'report' => Navigator.push(
               context, MaterialPageRoute(builder: (_) => TripReportScreen(TripStore(t)..load(), owned: true))),
-          'journal' => Navigator.push(context, MaterialPageRoute(builder: (_) => _OwnedJournal(t))),
+          'journal' => Navigator.push(context, MaterialPageRoute(builder: (_) => _TripPage(t, JournalScreen.new))),
+          'wishlist' => Navigator.push(context, MaterialPageRoute(builder: (_) => _TripPage(t, WishlistScreen.new))),
           _ => _delete(t),
         },
         itemBuilder: (_) => const [
@@ -148,6 +152,7 @@ class _TripsState extends State<TripsScreen> {
           PopupMenuItem(value: 'colour', child: Text('Change colour')),
           PopupMenuItem(value: 'report', child: Text('Trip report')),
           PopupMenuItem(value: 'journal', child: Text('Journal')),
+          PopupMenuItem(value: 'wishlist', child: Text('Wishlist')),
           PopupMenuItem(value: 'delete', child: Text('Delete trip')),
         ],
       );
@@ -558,9 +563,85 @@ class _TripsState extends State<TripsScreen> {
     await db.auth.signOut();
   }
 
+  Future<void> _profile() async {
+    List<Trip> all;
+    try {
+      all = await trips;
+    } catch (_) {
+      all = const [];
+    }
+    if (!mounted) return;
+    await Navigator.push(context, MaterialPageRoute(builder: (context) => ProfileScreen(
+          trips: all,
+          onSignOut: () => _account('out'),
+          onDelete: () => _account('delete'),
+        )));
+    if (mounted) setState(() {}); // the name may have changed
+  }
+
+  /// The main menu, in sections: you, your trips' data, what stays on this phone, the account.
+  Widget _drawer() {
+    final user = db.auth.currentUser;
+    final name = '${user?.userMetadata?['full_name'] ?? ''}'.trim();
+    // Closes the menu, then opens [go].
+    Widget item(IconData icon, String label, VoidCallback go, {String? hint, Color color = Board.ink}) => ListTile(
+          leading: Icon(icon, color: color),
+          title: Text(label, style: hind(16, color: color, weight: FontWeight.w500)),
+          subtitle: hint == null ? null : Text(hint, style: hind(13, color: Board.inkSoft)),
+          onTap: () {
+            Navigator.pop(context);
+            go();
+          },
+        );
+    Widget section(String label) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text(label.toUpperCase(),
+              style: hind(12, color: Board.inkSoft, weight: FontWeight.w600).copyWith(letterSpacing: 1.2)),
+        );
+    return Drawer(
+      backgroundColor: Board.platform,
+      child: SafeArea(
+        child: ListView(padding: EdgeInsets.zero, children: [
+          InkWell(
+            onTap: () {
+              Navigator.pop(context);
+              _profile();
+            },
+            child: Container(
+              color: Board.yellow,
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('SAFAR', style: boardType(16, weight: FontWeight.w700).copyWith(letterSpacing: 3)),
+                const SizedBox(height: 12),
+                Text(name.isEmpty ? 'Your profile' : name, style: boardType(28, weight: FontWeight.w700)),
+                Text(user?.email ?? '', style: hind(14)),
+              ]),
+            ),
+          ),
+          section('Trips'),
+          item(Icons.add, 'New trip', _newTrip),
+          item(Icons.upload_file_outlined, 'Import spending', _import, hint: 'From a CSV or Excel file'),
+          item(Icons.download_outlined, 'Export all spending', _exportAll, hint: 'Every trip, as Excel or CSV'),
+          section('Organise'),
+          item(Icons.category_outlined, 'Categories', () => Navigator.push(
+              context, MaterialPageRoute(builder: (_) => const CategoriesScreen())), hint: 'Built in and your own, for every trip'),
+          section('On this phone'),
+          item(Icons.wallet_outlined, 'Documents', () => Navigator.push(
+              context, MaterialPageRoute(builder: (_) => const WalletScreen())), hint: 'Tickets and IDs, locked'),
+          section('Account'),
+          item(Icons.person_outline, 'Profile', _profile),
+          item(Icons.logout, 'Sign out', () => _account('out')),
+          item(Icons.delete_forever_outlined, 'Delete account', () => _account('delete'), color: Board.signal),
+          const SizedBox(height: 16),
+        ]),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
         backgroundColor: Board.platform,
+        drawer: _drawer(),
         appBar: AppBar(
           backgroundColor: Board.platform,
           title: Text('Your trips', style: boardType(30, weight: FontWeight.w700)),
@@ -569,25 +650,6 @@ class _TripsState extends State<TripsScreen> {
               tooltip: 'Documents',
               icon: const Icon(Icons.wallet_outlined, color: Board.ink),
               onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const WalletScreen())),
-            ),
-            IconButton(
-              tooltip: 'Import spending from a file',
-              icon: const Icon(Icons.upload_file_outlined, color: Board.ink),
-              onPressed: _import,
-            ),
-            IconButton(
-              tooltip: 'Export all spending',
-              icon: const Icon(Icons.download_outlined, color: Board.ink),
-              onPressed: _exportAll,
-            ),
-            PopupMenuButton<String>(
-              tooltip: 'Account',
-              icon: const Icon(Icons.account_circle_outlined, color: Board.ink),
-              onSelected: _account,
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'out', child: Text('Sign out')),
-                PopupMenuItem(value: 'delete', child: Text('Delete account')),
-              ],
             ),
           ],
         ),
@@ -715,16 +777,17 @@ class ColorChoice extends StatelessWidget {
       ]);
 }
 
-/// The journal opened from the trip list, with a store of its own for linking expenses.
-class _OwnedJournal extends StatefulWidget {
-  const _OwnedJournal(this.trip);
+/// A trip's page opened from the trip list (journal, wishlist), with a store of its own.
+class _TripPage extends StatefulWidget {
+  const _TripPage(this.trip, this.page);
   final Trip trip;
+  final Widget Function(TripStore store, {Key? key}) page;
 
   @override
-  State<_OwnedJournal> createState() => _OwnedJournalState();
+  State<_TripPage> createState() => _TripPageState();
 }
 
-class _OwnedJournalState extends State<_OwnedJournal> {
+class _TripPageState extends State<_TripPage> {
   late final store = TripStore(widget.trip)..load();
 
   @override
@@ -735,5 +798,5 @@ class _OwnedJournalState extends State<_OwnedJournal> {
 
   @override
   // Redraws once the trip's expenses arrive, so they can be linked.
-  Widget build(BuildContext context) => ListenableBuilder(listenable: store, builder: (_, __) => JournalScreen(store));
+  Widget build(BuildContext context) => ListenableBuilder(listenable: store, builder: (_, __) => widget.page(store));
 }

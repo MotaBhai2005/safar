@@ -8,10 +8,113 @@ import 'categories.dart';
 import 'charts.dart';
 import 'group.dart' show editSplit;
 
-/// Charts, all entries and export.
-class MoneyScreen extends StatelessWidget {
+/// Charts, all entries and export, with filters that combine.
+class MoneyScreen extends StatefulWidget {
   const MoneyScreen(this.store, {super.key});
   final TripStore store;
+
+  @override
+  State<MoneyScreen> createState() => _MoneyState();
+}
+
+class _MoneyState extends State<MoneyScreen> {
+  TripStore get store => widget.store;
+  SpendFilter filter = const SpendFilter();
+
+  String _cap(String s) => s.isEmpty ? s : '${s[0].toUpperCase()}${s.substring(1)}';
+
+  Future<void> _pickDates() async {
+    final t = store.trip;
+    final range = await showDateRangePicker(
+      context: context,
+      firstDate: t.start.subtract(const Duration(days: 366)),
+      lastDate: t.end.add(const Duration(days: 366)),
+      initialDateRange: filter.from == null ? DateTimeRange(start: t.start, end: t.end)
+          : DateTimeRange(start: filter.from!, end: filter.to ?? filter.from!),
+      helpText: 'Show spending from',
+      saveText: 'Show these days',
+    );
+    if (range != null) setState(() => filter = filter.copyWith(from: range.start, to: range.end));
+  }
+
+  Future<void> _pickCategories() async {
+    final chosen = {...filter.categories};
+    final used = {for (final e in store.expenses) e['category'] as String};
+    final all = [...chartCategories, ...store.ownCategories].where(used.contains).toList();
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, set) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Show categories', style: numerals(20)),
+              const Text('Pick one or more. None picked shows them all.', style: TextStyle(color: C.muted)),
+              const SizedBox(height: 12),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final c in all)
+                  FilterChip(
+                    avatar: Icon(categoryStyle(c).$1, size: 18),
+                    label: Text(_cap(c)),
+                    selected: chosen.contains(c),
+                    onSelected: (on) => set(() => on ? chosen.add(c) : chosen.remove(c)),
+                  ),
+              ]),
+              const SizedBox(height: 12),
+              Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                TextButton(onPressed: () => set(chosen.clear), child: const Text('Clear')),
+                FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Show')),
+              ]),
+            ]),
+          ),
+        ),
+      ),
+    );
+    if (ok == true) setState(() => filter = filter.copyWith(categories: chosen));
+  }
+
+  Widget _filters() {
+    final dates = filter.from == null
+        ? 'All days'
+        : filter.to == null || isoDay(filter.to!) == isoDay(filter.from!)
+            ? shortDate(filter.from!)
+            : '${shortDate(filter.from!)} to ${shortDate(filter.to!)}';
+    final cats = filter.categories.isEmpty
+        ? 'All categories'
+        : filter.categories.length == 1
+            ? _cap(filter.categories.first)
+            : '${filter.categories.length} categories';
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.only(top: 12),
+      child: Row(children: [
+        InputChip(
+          avatar: const Icon(Icons.date_range, size: 18),
+          label: Text(dates),
+          selected: filter.from != null,
+          showCheckmark: false,
+          onPressed: _pickDates,
+          onDeleted: filter.from == null ? null : () => setState(() => filter = filter.copyWith(clearDates: true)),
+        ),
+        const SizedBox(width: 8),
+        InputChip(
+          avatar: const Icon(Icons.category_outlined, size: 18),
+          label: Text(cats),
+          selected: filter.categories.isNotEmpty,
+          showCheckmark: false,
+          onPressed: _pickCategories,
+          onDeleted: filter.categories.isEmpty ? null : () => setState(() => filter = filter.copyWith(categories: {})),
+        ),
+        const SizedBox(width: 8),
+        if (store.totalBefore > 0)
+          FilterChip(
+            label: const Text('Leave out before the trip'),
+            selected: filter.skipBefore,
+            onSelected: (on) => setState(() => filter = filter.copyWith(skipBefore: on)),
+          ),
+      ]),
+    );
+  }
 
   Widget _heading(String text) =>
       Padding(padding: const EdgeInsets.only(top: 20, bottom: 8), child: Text(text, style: numerals(22)));
@@ -108,8 +211,13 @@ class MoneyScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final shown = [
+      for (final e in store.expenses)
+        if (filter.shows(DateTime.parse(e['spent_on']), e['category'], store.trip.start)) e,
+    ];
+    final shownTotal = shown.fold<int>(0, (a, e) => a + (e['amount_paise'] as int));
     final cats = categoryTotals(
-        [for (final e in store.expenses) (e['category'] as String, e['amount_paise'] as int)], store.ownCategories);
+        [for (final e in shown) (e['category'] as String, e['amount_paise'] as int)], store.ownCategories);
     final curve = spendCurve(
       [for (final e in store.expenses) (DateTime.parse(e['spent_on']), e['amount_paise'] as int)],
       store.trip.start, store.trip.end, store.trip.budget, DateTime.now(),
@@ -123,8 +231,9 @@ class MoneyScreen extends StatelessWidget {
             padding: const EdgeInsets.only(top: 12),
             child: Row(children: [
               Expanded(
-                child: Text('${rupees(store.total)} across ${store.expenses.length} '
-                    '${store.expenses.length == 1 ? 'entry' : 'entries'}', style: numerals(16)),
+                child: Text('${rupees(shownTotal)} across ${shown.length} '
+                    '${shown.length == 1 ? 'entry' : 'entries'}'
+                    '${filter.active ? ' of ${store.expenses.length}' : ''}', style: numerals(16)),
               ),
               OutlinedButton.icon(
                 onPressed: () => _export(context),
@@ -133,19 +242,31 @@ class MoneyScreen extends StatelessWidget {
               ),
             ]),
           ),
+        if (store.expenses.isNotEmpty) _filters(),
         if (store.expenses.isEmpty) const Padding(padding: EdgeInsets.all(24),
             child: Text('Log an expense in Chat to see where money goes.', textAlign: TextAlign.center))
+        else if (shown.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(children: [
+              const Text('Nothing matches these filters.', textAlign: TextAlign.center),
+              TextButton(onPressed: () => setState(() => filter = const SpendFilter()), child: const Text('Clear filters')),
+            ]),
+          )
         else ...[
           _heading('Where it went'),
           CategoryRing(cats, own: store.ownCategories),
           _heading('Spending so far'),
+          // The line is measured against the whole budget, so it always shows all spending.
+          if (filter.active)
+            const Text('Shows all spending, not just the filtered entries.', style: TextStyle(color: C.muted, fontSize: 13)),
           SpendLine(curve, budget: store.trip.budget),
         ],
         Padding(padding: const EdgeInsets.only(top: 8), child: Text('Entries', style: numerals(22))),
         if (store.expenses.isNotEmpty)
           const Text('Tap an entry to change it. Swipe left to delete it.',
               style: TextStyle(color: C.muted, fontSize: 13)),
-        for (final d in store.days) ...[
+        for (final d in store.daysOf(shown)) ...[
           () {
             final n = d.label.startsWith('Day ') ? int.tryParse(d.label.split(RegExp(r'[ ,]'))[1]) : null;
             final plan = n == null ? null : store.plans[n];

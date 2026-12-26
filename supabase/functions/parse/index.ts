@@ -31,6 +31,16 @@ const schema = (withIds: boolean, categories: string[]) => ({
           travel_date: { type: "string", description: "YYYY-MM-DD the ride happens, if said and not the day it was bought." },
           arrive_date: { type: "string", description: "YYYY-MM-DD it arrives, only if a later day than travel_date." },
           leg: { type: "string", enum: LEGS, description: "Only if the message says it was the journey there (going) or back (return), or a local ride." },
+          passengers: {
+            type: "array",
+            description: "Only for a ticket: each traveller named on it.",
+            items: {
+              type: "object",
+              properties: { name: str, seat: { type: "string", description: "Seat, berth or coach, if shown." } },
+              required: ["name"],
+            },
+          },
+          booking_ref: { type: "string", description: "PNR or booking ID, if shown." },
           payer: { type: "string", description: "Only if the message names who paid." },
           split_between: { type: "array", items: str, description: "Only if the message says who shares it." },
         },
@@ -116,6 +126,10 @@ Rules:
   A ride booked ahead has spent_on (the day bought) and travel_date (the day it runs):
   "booked on 2 Dec, train on 17 Dec, reaches 18th" gives spent_on 2 Dec, travel_date 17 Dec,
   arrive_date 18 Dec.
+- TICKETS (train, bus, flight): passengers lists every traveller named on the ticket with their
+  seat or berth if shown ("S4 32 LB"); booking_ref is the PNR or booking ID. Never copy ages,
+  gender, ID or phone numbers. The ticket's journey date is travel_date, the booking date spent_on.
+  Who travels is not who shares the cost: give split_between only if the message says so.
 - PAYMENT SCREENSHOTS (GPay, PhonePe, Paytm, a bank's UPI screen): ONE item, the amount
   paid, labelled with the payee and what for if shown ("Sharma Dhaba"), spent_on the date shown.
   A failed, pending or refunded payment is not an expense: return no item and say so in
@@ -236,7 +250,9 @@ serve(async (req, db, userId) => {
     id: e.id, label: e.label, amount_paise: e.amount_paise, spent_on: e.spent_on,
   }));
   const meId = members.find((m: any) => m.user_id === userId)?.id;
-  const checked = validate(raw, members, existing, today, trip.start_date, ownCategories, trip.end_date, { meId, past });
+  const { data: me } = await db.auth.getUser();
+  const meName = String(me?.user?.user_metadata?.full_name ?? "").trim() || undefined;
+  const checked = validate(raw, members, existing, today, trip.start_date, ownCategories, trip.end_date, { meId, past, meName });
   const plan = validatePlans(raw, trip.start_date, trip.end_date);
   const money = validateMoney(raw, members, meId);
   return json({

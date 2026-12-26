@@ -116,6 +116,19 @@ Copy is plain, sentence case, and buttons say what they do.
   optional time, place and linked expense. A photos view shows them all. On the phone only,
   in noBackupFilesDir (photos would pass Android's 25 MB backup limit), never uploaded or sent
   to the model; goes with its trip or the account. Opens from Home and the trip menu.
+- Tickets: `parse` reads passengers (name and seat only; never ages, IDs or phone numbers)
+  and booking_ref (PNR) into `expenses.passengers` / `booking_ref` (0013). `matchPassenger`
+  ties a name to a member (or to the profile name for "Me"), only when exactly one fits.
+  Who travels is not who pays: the preview offers "Split between ..." but never splits.
+  A ticket outside the trip offers to widen its dates (`suggestTripDates`, at most 30 days).
+- Money tab filters (`SpendFilter`): day range, categories, leave out before the trip;
+  combined. Totals, ring and entries follow them; the spending line always shows everything.
+- Wishlist (`wishlist_items`, `screens/wishlist.dart`): per trip, one-line add ("rafting
+  1500", `parseWish`). Ticking one off records it as today's expense (key `wish:<id>`,
+  source manual) or just ticks it. Opens from Home and the trip menu.
+- Main menu: a drawer on the trip list (trips, categories, documents, profile, sign out,
+  delete account). `CategoriesScreen` manages categories for every trip. `ProfileScreen`:
+  name (auth `full_name`, also used to find you on tickets), password, totals.
 - Unsaved bills: chat removes a bill's upload when it gives no preview, fails, or is
   discarded. Nightly, `cleanup-bills` removes any bill no expense points at after 7 days
   (`orphan_bills`), for uploads the phone could not delete.

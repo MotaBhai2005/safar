@@ -195,7 +195,44 @@ class ChatScreenState extends State<ChatScreen> {
           if (i[k] != null) k: i[k],
         if (i['ride_start'] != null) 'travel_date': i['ride_start'],
         if (i['ride_end'] != null) 'arrive_date': i['ride_end'],
+        if (i['passengers'] != null)
+          'passengers': [
+            for (final p in i['passengers']) {'name': p['name'], if (p['seat'] != null) 'seat': p['seat']},
+          ],
+        if (i['booking_ref'] != null) 'booking_ref': i['booking_ref'],
       };
+
+  /// Trip dates the draft's tickets suggest, when they fall outside the trip.
+  (DateTime, DateTime)? _widerTrip(Draft d) {
+    final t = widget.store.trip;
+    return suggestTripDates(t.start, t.end, [
+      for (final i in d.items)
+        if (i['mode'] != null && i['ride_start'] != null)
+          (DateTime.parse(i['ride_start']), i['ride_end'] == null ? null : DateTime.parse(i['ride_end']), '${i['leg']}'),
+    ]);
+  }
+
+  Future<void> _widen((DateTime, DateTime) to) async {
+    final t = widget.store.trip;
+    try {
+      await updateTrip(t, t.name, t.budget, to.$1, to.$2, color: t.color);
+      t.row['start_date'] = isoDay(to.$1);
+      t.row['end_date'] = isoDay(to.$2);
+      await widget.store.load();
+      if (mounted) {
+        setState(() {});
+        toast(context, 'Trip now ${shortDate(to.$1)} to ${shortDate(to.$2)}.');
+      }
+    } catch (e) {
+      if (mounted) toast(context, failMessage('Trip dates not changed', e));
+    }
+  }
+
+  /// Members a ticket names, in the order on it.
+  List<String> _travellers(Json i) => [
+        for (final p in (i['passengers'] as List?) ?? const [])
+          if (p['member_id'] != null) p['member_id'] as String,
+      ];
 
   Future<void> _save() async {
     final d = draft!;
@@ -300,6 +337,34 @@ class ChatScreenState extends State<ChatScreen> {
                         style: const TextStyle(color: C.muted)),
                   ),
                 ]),
+              if (i['passengers'] != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    [
+                      for (final p in i['passengers'])
+                        '${p['member_id'] != null ? widget.store.memberName(p['member_id']) : p['name']}'
+                            '${p['seat'] != null ? ' (${p['seat']})' : ''}',
+                    ].join(', ') +
+                        (i['booking_ref'] != null ? '. PNR ${i['booking_ref']}' : ''),
+                    style: const TextStyle(color: C.muted),
+                  ),
+                )
+              else if (i['booking_ref'] != null)
+                Text('Booking ${i['booking_ref']}', style: const TextStyle(color: C.muted)),
+              // Who travels is not who pays, so the split is offered, not made.
+              if (_travellers(i).length > 1 && i['split_ids'] == null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.group_outlined, size: 18),
+                    label: Text('Split between ${_travellers(i).map(widget.store.memberName).join(', ')}'),
+                    onPressed: () => setState(() => i['split_ids'] = _travellers(i)),
+                  ),
+                )
+              else if (i['split_ids'] != null)
+                Text('Split between ${(i['split_ids'] as List).map((id) => widget.store.memberName(id)).join(', ')}',
+                    style: const TextStyle(color: C.muted)),
               if (i['spent_on'] != null)
                 Text(
                     'Bought ${shortDate(DateTime.parse(i['spent_on']))}'
@@ -326,6 +391,23 @@ class ChatScreenState extends State<ChatScreen> {
               const SizedBox(height: 8),
             ],
             if (d.plans.isNotEmpty) ..._planPreview(d),
+            if (_widerTrip(d) case final to?)
+              Container(
+                margin: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(color: C.sky, borderRadius: BorderRadius.circular(10)),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('This ticket runs outside the trip, '
+                      '${shortDate(widget.store.trip.start)} to ${shortDate(widget.store.trip.end)}.'),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () => _widen(to),
+                      child: Text('Change trip to ${shortDate(to.$1)} to ${shortDate(to.$2)}'),
+                    ),
+                  ),
+                ]),
+              ),
             Row(mainAxisAlignment: MainAxisAlignment.end, children: [
               TextButton(
                   onPressed: () {

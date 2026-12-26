@@ -108,9 +108,12 @@ class TripStore extends ChangeNotifier {
   bool isBeforeTrip(Json e) => beforeTrip(DateTime.parse(e['spent_on']), trip.start);
   int get totalBefore => expenses.where(isBeforeTrip).fold(0, (s, e) => s + (e['amount_paise'] as int));
   /// Entries in the order the trip went: before it, each trip day, after it.
-  List<({String label, int total, List<Json> items})> get days {
+  List<({String label, int total, List<Json> items})> get days => daysOf(expenses);
+
+  /// [days] for some of the entries (the Money tab's filters).
+  List<({String label, int total, List<Json> items})> daysOf(Iterable<Json> list) {
     final groups = <int, List<Json>>{};
-    for (final e in expenses) {
+    for (final e in list) {
       groups.putIfAbsent(tripDay(DateTime.parse(e['spent_on']), trip.start, trip.end).order, () => []).add(e);
     }
     String label(int order) => order < 0
@@ -431,3 +434,53 @@ Future<void> saveItems(String tripId, String key, List<Json> items, String sourc
 /// Money between people from chat, as checked by validate.ts. Safe to retry with the same key.
 Future<void> saveMoney(String tripId, String key, List<Json> money) =>
     db.rpc('save_money', params: {'p_trip': tripId, 'p_key': key, 'p_items': money});
+
+/// Your own categories, oldest first. Shared by every trip (the Categories screen).
+Future<List<String>> fetchCategories() async =>
+    [for (final c in await db.from('categories').select('name').order('created_at')) c['name'] as String];
+
+/// Adds a category of your own; returns its stored name. A built-in name is not added again.
+Future<String> addOwnCategory(String name) async {
+  final n = categoryName(name);
+  if (!chartCategories.contains(n)) await db.from('categories').upsert({'name': n}, onConflict: 'owner,name', ignoreDuplicates: true);
+  return n;
+}
+
+/// Renames one of your categories and moves its expenses on every trip.
+Future<void> renameOwnCategory(String from, String to) =>
+    db.rpc('rename_category', params: {'p_old': from, 'p_new': categoryName(to)});
+
+/// Deletes one of your categories; its expenses on every trip move to "other".
+Future<void> deleteOwnCategory(String name) => db.rpc('delete_category', params: {'p_name': name});
+
+/// A trip's wishlist: things to buy or do, oldest first.
+Future<List<Json>> fetchWishes(String tripId) async =>
+    List<Json>.from(await db.from('wishlist_items').select().eq('trip_id', tripId).order('created_at'));
+
+Future<void> addWish(String tripId, String label, int? estimatePaise, {String? note}) =>
+    db.from('wishlist_items').insert({
+      'trip_id': tripId, 'label': label, 'estimate_paise': estimatePaise,
+      if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+    });
+
+Future<void> updateWish(String id, Json fields) async {
+  final rows = await db.from('wishlist_items').update(fields).eq('id', id).select('id');
+  if (rows.isEmpty) throw const PostgrestException(message: 'Wish not found');
+}
+
+Future<void> deleteWish(String id) async {
+  final rows = await db.from('wishlist_items').delete().eq('id', id).select('id');
+  if (rows.isEmpty) throw const PostgrestException(message: 'Wish not found');
+}
+
+/// Records a wish as bought: an expense today for [paise] in [category], linked to the wish.
+/// The save key comes from the wish, so doing it twice records one expense.
+Future<void> buyWish(TripStore store, Json wish, int paise, String category) async {
+  final key = 'wish:${wish['id']}';
+  await saveItems(store.trip.id, key, [
+    {'action': 'add', 'label': wish['label'], 'category': category, 'amount_paise': paise, 'paid_paise': paise},
+  ], 'manual', null);
+  final row = await db.from('expenses').select('id').eq('trip_id', store.trip.id).eq('client_key', '$key:1').maybeSingle();
+  await updateWish(wish['id'], {'done': true, 'expense_id': row?['id']});
+  await store.load();
+}

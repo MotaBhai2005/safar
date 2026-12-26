@@ -30,6 +30,25 @@ export interface Item {
   /** When the ride happens (and arrives, over more than one day), if not the day bought. */
   ride_start?: string;
   ride_end?: string;
+  /** Travellers named on a ticket, matched to trip members where the name fits. */
+  passengers?: Passenger[];
+  /** PNR or booking ID. */
+  booking_ref?: string;
+}
+
+export interface Passenger { name: string; seat?: string; member_id?: string }
+
+/** A ticket's name fits a member when it is the member's name, or starts with it as a word
+ *  ("RUDRA N SAMANTARAY" fits "Rudra"). The recorder ("Me") fits by [meName]. */
+export function matchPassenger(name: string, members: Member[], meId?: string, meName?: string): string | undefined {
+  const n = name.trim().toLowerCase().replace(/\s+/g, " ");
+  const fits = (m: string) => {
+    const k = m.trim().toLowerCase().replace(/\s+/g, " ");
+    return k.length > 1 && (n === k || n.startsWith(k + " "));
+  };
+  const hits = members.filter((m) => m.id !== meId && fits(m.name)).map((m) => m.id);
+  if (meId && meName && fits(meName)) hits.push(meId);
+  return hits.length === 1 ? hits[0] : undefined; // two members fit: do not guess
 }
 
 /** The part of the trip a ride belongs to, when the message does not say: rides before the
@@ -66,9 +85,11 @@ export function validate(
     meId?: string;
     /** How the traveller filed things before, by label in lower case: the same label keeps its category. */
     past?: Record<string, string>;
+    /** The recorder's own name (profile), to know them on a ticket. */
+    meName?: string;
   } = {},
 ): { items: Item[]; questions: string[] } {
-  const { meId, past = {} } = opts;
+  const { meId, past = {}, meName } = opts;
   const allowed = new Set([...CATEGORIES, ...ownCategories]);
   const questions: string[] = Array.isArray(raw?.questions)
     ? raw.questions.filter((q: unknown) => typeof q === "string").slice(0, 5)
@@ -133,6 +154,23 @@ export function validate(
       if (r.mode === "train" && /^\d{5}$/.test(String(r.train_no ?? ""))) item.train_no = String(r.train_no);
       item.category = "travel";
     }
+
+    // Ticket details. Only a name and a seat per traveller: no ages, IDs or phone numbers.
+    if (Array.isArray(r.passengers)) {
+      const seen = new Set<string>();
+      const list: Passenger[] = [];
+      for (const p of r.passengers.slice(0, 12)) {
+        const name = typeof p?.name === "string" ? p.name.trim().replace(/\s+/g, " ").slice(0, 40) : "";
+        if (!name || seen.has(name.toLowerCase())) continue;
+        seen.add(name.toLowerCase());
+        const seat = typeof p?.seat === "string" && p.seat.trim() ? p.seat.trim().slice(0, 12) : undefined;
+        const id = matchPassenger(name, members, meId, meName);
+        list.push({ name, ...(seat ? { seat } : {}), ...(id ? { member_id: id } : {}) });
+      }
+      if (list.length) item.passengers = list;
+    }
+    const ref = String(r.booking_ref ?? "").replace(/[\s-]/g, "").toUpperCase();
+    if (/^[A-Z0-9]{4,20}$/.test(ref)) item.booking_ref = ref;
 
     if (typeof r.payer === "string" && r.payer) {
       const id = byName.get(r.payer.toLowerCase());

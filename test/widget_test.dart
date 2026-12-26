@@ -117,6 +117,43 @@ void main() {
     expect(safeTodayRolling([3000, 4000, 4000], [1000, 5000, 0], 2), 0);
   });
 
+  test('filters combine: days, categories, before the trip', () {
+    final start = DateTime(2026, 12, 20);
+    final f = SpendFilter(from: DateTime(2026, 12, 21), to: DateTime(2026, 12, 22, 23), categories: {'food', 'stay'});
+    expect(f.active, isTrue);
+    expect(f.shows(DateTime(2026, 12, 21), 'food', start), isTrue);
+    expect(f.shows(DateTime(2026, 12, 22, 18), 'stay', start), isTrue); // the last day counts whole
+    expect(f.shows(DateTime(2026, 12, 23), 'food', start), isFalse);
+    expect(f.shows(DateTime(2026, 12, 21), 'travel', start), isFalse);
+    const none = SpendFilter();
+    expect(none.active, isFalse);
+    expect(none.shows(DateTime(2026, 12, 1), 'x', start), isTrue);
+    const skip = SpendFilter(skipBefore: true);
+    expect(skip.shows(DateTime(2026, 12, 19), 'travel', start), isFalse);
+    expect(skip.shows(DateTime(2026, 12, 20), 'travel', start), isTrue);
+    expect(f.copyWith(clearDates: true).from, isNull);
+  });
+
+  test('tickets suggest wider trip dates, never narrower', () {
+    final s = DateTime(2026, 12, 20), e = DateTime(2026, 12, 24);
+    expect(suggestTripDates(s, e, [(DateTime(2026, 12, 19, 22), DateTime(2026, 12, 20), 'going'),
+        (DateTime(2026, 12, 25), DateTime(2026, 12, 26), 'return')]), (DateTime(2026, 12, 19), DateTime(2026, 12, 26)));
+    expect(suggestTripDates(s, e, [(DateTime(2026, 12, 21), null, 'going')]), isNull); // inside already
+    expect(suggestTripDates(s, e, [(DateTime(2026, 12, 18), null, 'local')]), isNull); // only legs there and back
+    expect(suggestTripDates(s, e, [(DateTime(2026, 10, 1), null, 'going')]), isNull); // too far: a misread
+    expect(suggestTripDates(s, e, [(DateTime(2026, 12, 26), null, 'return')]), (s, DateTime(2026, 12, 26)));
+  });
+
+  test('wishlist lines: label and estimate', () {
+    expect(parseWish('Rafting at Shivpuri 1500'), (label: 'Rafting at Shivpuri', paise: 150000));
+    expect(parseWish('peda rs 200'), (label: 'peda', paise: 20000));
+    expect(parseWish('₹2,500 shawl'), (label: 'shawl', paise: 250000));
+    expect(parseWish('Shawl - ₹2,500/-'), (label: 'Shawl', paise: 250000));
+    expect(parseWish('see the Ganga aarti'), (label: 'see the Ganga aarti', paise: null));
+    expect(parseWish('Room 101'), (label: 'Room', paise: 10100)); // a trailing number reads as money
+    expect(parseWish('1500'), (label: '1500', paise: null));
+  });
+
   test('money lines read the right way round', () {
     String name(String id) => {'m1': 'Me', 'm2': 'Kiran'}[id]!;
     expect(moneyLine({'from_member': 'm1', 'to_member': 'm2', 'kind': 'gave', 'note': 'cash'}, name), 'Me gave Kiran, cash');

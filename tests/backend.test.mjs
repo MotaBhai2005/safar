@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { validate, validateMoney, validatePlans } from "../supabase/functions/_shared/validate.ts";
+import { matchPassenger, validate, validateMoney, validatePlans } from "../supabase/functions/_shared/validate.ts";
 import { toHalts } from "../supabase/functions/_shared/train.ts";
 
 const sql = (f) => readFileSync(new URL(`../supabase/migrations/${f}`, import.meta.url), "utf8");
@@ -38,6 +38,7 @@ async function database() {
   await db.exec(sql("0009_manual_money.sql"));
   await db.exec(sql("0010_money_from_chat.sql"));
   await db.exec(sql("0011_orphan_bills.sql"));
+  await db.exec(sql("0013_passengers_and_wishlist.sql"));
   // 0012 schedules the cleanup with pg_cron, pg_net and Vault, which PGlite does not have.
   return db;
 }
@@ -549,4 +550,75 @@ test("orphan_bills: only old bills no expense points at, service role only", asy
   const rows = (await db.query(`select * from orphan_bills(7)`)).rows;
   assert.deepEqual(rows.map((r) => r.name), [`${A}/never-saved.jpg`]);
   assert.equal((await db.query(`select * from orphan_bills(0)`)).rows.length, 1); // never under a day
+});
+
+test("validate tickets: passengers matched to members, booking ref cleaned, nothing else kept", () => {
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Kiran" }, { id: "m3", name: "Asha" }];
+  const out = validate({
+    questions: [],
+    items: [{
+      label: "train Puri to Delhi", category: "travel", total_rupees: 3600, mode: "train",
+      booking_ref: "425-1234 567",
+      passengers: [
+        { name: "RUDRA N SAMANTARAY", seat: "S4 32 LB", age: 21 },
+        { name: "Kiran  Das", seat: "S4 33 MB" },
+        { name: "Someone Else" },
+        { name: "kiran das" },
+        { name: "" },
+      ],
+    }],
+  }, members, [], "2026-12-17", undefined, [], undefined, { meId: "m1", meName: "Rudra Samantaray" });
+  const t = out.items[0];
+  assert.equal(t.booking_ref, "4251234567");
+  assert.deepEqual(t.passengers, [
+    { name: "RUDRA N SAMANTARAY", seat: "S4 32 LB" }, // "Rudra Samantaray" is not a prefix: not guessed
+    { name: "Kiran Das", seat: "S4 33 MB", member_id: "m2" },
+    { name: "Someone Else" },
+  ]);
+  assert.equal(t.split_ids, undefined); // travelling together is not sharing the cost
+  assert.equal(matchPassenger("RUDRA SAMANTARAY", members, "m1", "Rudra Samantaray"), "m1");
+  assert.equal(matchPassenger("Rudra", members, "m1", "Rudra Samantaray"), undefined);
+  assert.equal(matchPassenger("Kiran", [...members, { id: "m4", name: "Kiran" }], "m1"), undefined); // two fit
+});
+
+test("save_items keeps passengers and booking ref; wishlist is the owner's only", async () => {
+  const db = await database();
+  await as(db, A);
+  const trip = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Puri','2026-12-20','2026-12-23') returning id`,
+  )).rows[0].id;
+  const save = (k, items) => db.query(`select save_items($1,$2,$3::jsonb)`, [trip, k, JSON.stringify(items)]);
+  await save("k1", [{ action: "add", label: "train", category: "travel", amount_paise: 360000,
+    passengers: [{ name: "Kiran Das", seat: "S4 33" }], booking_ref: "4251234567" }]);
+  const row = (await db.query(`select id, passengers, booking_ref from expenses`)).rows[0];
+  assert.deepEqual(row.passengers, [{ name: "Kiran Das", seat: "S4 33" }]);
+  assert.equal(row.booking_ref, "4251234567");
+  await save("k2", [{ action: "update", expense_id: row.id, label: "train", category: "travel", amount_paise: 370000 }]);
+  assert.equal((await db.query(`select booking_ref from expenses`)).rows[0].booking_ref, "4251234567"); // kept
+  await assert.rejects(save("k3", [{ action: "add", label: "x", category: "other", amount_paise: 100,
+    passengers: Array.from({ length: 13 }, (_, i) => ({ name: `p${i}` })) }]));
+
+  const wish = (label, extra = {}) => db.query(
+    `insert into wishlist_items (trip_id,label,estimate_paise,expense_id) values ($1,$2,$3,$4) returning id`,
+    [trip, label, extra.estimate ?? null, extra.expense ?? null]);
+  const w = (await wish("rafting", { estimate: 150000, expense: row.id })).rows[0].id;
+  await wish("peda");
+  await assert.rejects(wish(""));
+  await assert.rejects(wish("free", { estimate: 0 }));
+
+  await as(db, B);
+  assert.equal((await db.query(`select * from wishlist_items`)).rows.length, 0);
+  assert.equal((await db.query(`update wishlist_items set done = true returning id`)).rows.length, 0);
+  const other = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Mine','2026-12-20','2026-12-23') returning id`,
+  )).rows[0].id;
+  await assert.rejects(db.query(`insert into wishlist_items (trip_id,label) values ($1,'x')`, [trip]));
+  // Linking another trip's expense is refused.
+  await assert.rejects(db.query(`insert into wishlist_items (trip_id,label,expense_id) values ($1,'x',$2)`, [other, row.id]));
+
+  await as(db, A);
+  await db.query(`delete from expenses where id=$1`, [row.id]);
+  assert.equal((await db.query(`select expense_id from wishlist_items where id=$1`, [w])).rows[0].expense_id, null);
+  await db.query(`delete from trips where id=$1`, [trip]);
+  assert.equal((await db.query(`select * from wishlist_items`)).rows.length, 0);
 });
