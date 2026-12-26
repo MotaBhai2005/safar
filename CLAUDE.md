@@ -111,6 +111,11 @@ Copy is plain, sentence case, and buttons say what they do.
 - Carry-forward (`rollingBudgets`): days before today keep their plan; the budget left after
   spending before the trip and on those days is shared from today on by the plan. "Safe to
   spend today" is today's share less today's spending.
+- Journal (`lib/journal.dart`, `screens/journal.dart`): free entries on a timeline per trip,
+  grouped by trip day, newest first; writing (Lora serif), chosen photos (copied in), and an
+  optional time, place and linked expense. A photos view shows them all. On the phone only,
+  in noBackupFilesDir (photos would pass Android's 25 MB backup limit), never uploaded or sent
+  to the model; goes with its trip or the account. Opens from Home and the trip menu.
 - Unsaved bills: chat removes a bill's upload when it gives no preview, fails, or is
   discarded. Nightly, `cleanup-bills` removes any bill no expense points at after 7 days
   (`orphan_bills`), for uploads the phone could not delete.

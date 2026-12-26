@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'journal.dart';
 import 'money.dart';
 import 'reminders.dart';
 
@@ -369,6 +370,8 @@ Future<void> deleteTrip(Trip trip) async {
   }
   await prefs.remove('queue_${trip.id}');
   await prefs.remove('trip_${trip.id}');
+  // The journal is only on this phone, so it goes with the trip.
+  await Journal.wipeTrip(trip.id);
 }
 
 /// A user-facing sentence for a failed action. Logs the real error, and blames the connection

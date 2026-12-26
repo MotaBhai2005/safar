@@ -12,6 +12,8 @@ import '../reminders.dart';
 import '../share_in.dart';
 import 'report.dart';
 import 'wallet.dart';
+import '../journal.dart' show Journal;
+import 'journal.dart' show JournalScreen;
 import '../wallet.dart' show Wallet;
 import '../main.dart';
 import '../money.dart';
@@ -138,12 +140,14 @@ class _TripsState extends State<TripsScreen> {
           'colour' => _changeColor(t),
           'report' => Navigator.push(
               context, MaterialPageRoute(builder: (_) => TripReportScreen(TripStore(t)..load(), owned: true))),
+          'journal' => Navigator.push(context, MaterialPageRoute(builder: (_) => _OwnedJournal(t))),
           _ => _delete(t),
         },
         itemBuilder: (_) => const [
           PopupMenuItem(value: 'edit', child: Text('Edit trip')),
           PopupMenuItem(value: 'colour', child: Text('Change colour')),
           PopupMenuItem(value: 'report', child: Text('Trip report')),
+          PopupMenuItem(value: 'journal', child: Text('Journal')),
           PopupMenuItem(value: 'delete', child: Text('Delete trip')),
         ],
       );
@@ -548,6 +552,7 @@ class _TripsState extends State<TripsScreen> {
       }
       // The wallet is only on this phone: delete it with the account.
       await Wallet.wipe();
+      await Journal.wipe();
     }
     navigatorKey.currentState?.popUntil((r) => r.isFirst);
     await db.auth.signOut();
@@ -708,4 +713,27 @@ class ColorChoice extends StatelessWidget {
             ),
           ),
       ]);
+}
+
+/// The journal opened from the trip list, with a store of its own for linking expenses.
+class _OwnedJournal extends StatefulWidget {
+  const _OwnedJournal(this.trip);
+  final Trip trip;
+
+  @override
+  State<_OwnedJournal> createState() => _OwnedJournalState();
+}
+
+class _OwnedJournalState extends State<_OwnedJournal> {
+  late final store = TripStore(widget.trip)..load();
+
+  @override
+  void dispose() {
+    store.dispose();
+    super.dispose();
+  }
+
+  @override
+  // Redraws once the trip's expenses arrive, so they can be linked.
+  Widget build(BuildContext context) => ListenableBuilder(listenable: store, builder: (_, __) => JournalScreen(store));
 }
