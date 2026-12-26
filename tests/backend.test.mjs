@@ -34,6 +34,7 @@ async function database() {
   await db.exec(sql("0006_categories.sql"));
   await db.exec(sql("0007_day_plans.sql"));
   await db.exec(sql("0008_rides_and_import.sql"));
+  await db.exec(sql("0009_manual_money.sql"));
   return db;
 }
 const as = (db, uid) => db.exec(`reset role; set test.uid = '${uid}'; set role authenticated`);
@@ -84,7 +85,7 @@ test("validate converts rupees and refuses bad input", () => {
   assert.equal(out.items.length, 2);
   assert.equal(out.items[0].paid_paise, 50000);
   assert.equal(out.items[0].due_date, null);
-  assert.deepEqual(out.items[0].split_ids, ["m1", "m2"]);
+  assert.equal(out.items[0].split_ids, undefined); // no split was said, so nobody owes anything
   assert.equal(out.items[1].category, "other");
   assert.equal(out.items[1].possible_duplicate, "dinner");
   assert.equal(out.questions.length, 2);
@@ -409,4 +410,55 @@ test("validate ride dates: travel day apart from the day bought, arrival after i
     [undefined, "2026-12-27", undefined, "return", undefined],
     [undefined, undefined, undefined, "going", undefined], // no usable date: today is before the trip
   ]);
+});
+
+test("manual money and set_split: kinds checked, owner only", async () => {
+  const db = await database();
+  await as(db, A);
+  const trip = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Puri','2026-12-20','2026-12-23') returning id`,
+  )).rows[0].id;
+  const me = (await db.query(`select id from members`)).rows[0].id;
+  const kiran = (await db.query(`insert into members (trip_id,name) values ($1,'Kiran') returning id`, [trip])).rows[0].id;
+  const money = (kind, from, to, note) => db.query(
+    `insert into settlements (trip_id,from_member,to_member,amount_paise,kind,note) values ($1,$2,$3,50000,$4,$5)`,
+    [trip, from, to, kind, note]);
+  await money("gave", me, kiran, "cash at Puri");
+  await money("owes", kiran, me, null);
+  await assert.rejects(money("loan", me, kiran, null));
+  await assert.rejects(money("gave", me, me, null)); // nobody owes themselves
+  await assert.rejects(money("gave", me, kiran, "x".repeat(81)));
+  assert.equal((await db.query(`select kind from settlements where kind='settle'`)).rows.length, 0);
+
+  await db.query(`select save_items($1,'k',$2::jsonb)`, [trip, JSON.stringify([
+    { action: "add", label: "bus tickets", category: "travel", amount_paise: 90000 },
+  ])]);
+  const bus = (await db.query(`select id from expenses`)).rows[0].id;
+  assert.equal((await db.query(`select * from splits`)).rows.length, 0); // no split said: none made
+  await db.query(`select set_split($1,$2,$3::uuid[])`, [bus, kiran, [me, kiran]]);
+  assert.equal((await db.query(`select payer_id from expenses`)).rows[0].payer_id, kiran);
+  assert.equal((await db.query(`select * from splits`)).rows.length, 2);
+  await db.query(`select set_split($1,$2,$3::uuid[])`, [bus, me, []]);
+  assert.equal((await db.query(`select * from splits`)).rows.length, 0);
+
+  await as(db, B);
+  assert.equal((await db.query(`select * from settlements`)).rows.length, 0);
+  await assert.rejects(db.query(`select set_split($1,$2,$3::uuid[])`, [bus, kiran, [kiran]]), /expense not found/);
+});
+
+test("validate never assumes a split", () => {
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Kiran" }];
+  const out = validate({
+    questions: [],
+    items: [
+      { label: "hotel", category: "stay", total_rupees: 2000 },
+      { label: "taxi", category: "travel", total_rupees: 300, payer: "Kiran" },
+      { label: "bus", category: "travel", total_rupees: 900, payer: "Kiran", split_between: ["Me", "Kiran"] },
+    ],
+  }, members, [], "2026-12-17", undefined, [], undefined, "m1");
+  assert.equal(out.items[0].split_ids, undefined);
+  assert.equal(out.items[1].split_ids, undefined);
+  assert.deepEqual(out.items[2].split_ids, ["m1", "m2"]);
+  assert.equal(out.questions.length, 1); // only Kiran's taxi: who shares it?
+  assert.match(out.questions[0], /Kiran paid for taxi/);
 });

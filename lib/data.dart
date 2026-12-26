@@ -150,8 +150,24 @@ class TripStore extends ChangeNotifier {
   /// Today's trip day: day 1 before the trip, the last day after it.
   int get today => dayOfTrip(trip.start, trip.end, DateTime.now());
 
-  /// What is safe to spend today, by the plan for today and the days after it.
-  int get perDay => safeToday(trip.budget, total, dayBudget.sublist(today - 1));
+  /// Spending per trip day, day 1 first. Spending after the trip counts on its last day;
+  /// spending before it is [totalBefore].
+  List<int> get spentByDay {
+    final out = List.filled(tripDays, 0);
+    for (final e in expenses) {
+      final d = tripDay(DateTime.parse(e['spent_on']), trip.start, trip.end).order;
+      if (d < 1) continue;
+      out[(d > tripDays ? tripDays : d) - 1] += e['amount_paise'] as int;
+    }
+    return out;
+  }
+
+  /// [dayBudget] with what earlier days did not spend (or overspent) carried to today and the
+  /// days after it.
+  List<int> get rollingBudget => rollingBudgets(trip.budget, totalBefore, dayBudget, spentByDay, today);
+
+  /// What is still safe to spend today: today's carried-forward allowance less today's spending.
+  int get perDay => safeTodayRolling(rollingBudget, spentByDay, today);
 
   /// A changed day from chat, keeping saved fields the message did not change.
   DayPlan _merge(Json p) {
@@ -229,6 +245,28 @@ class TripStore extends ChangeNotifier {
     await db.from('settlements').insert({
       'trip_id': trip.id, 'from_member': t.from, 'to_member': t.to, 'amount_paise': t.paise,
     });
+    await load();
+  }
+
+  /// Money recorded by hand. [kind] is 'gave' ([from] gave or lent [to] the money) or 'owes'
+  /// ([to] owes [from], nothing paid now). Both make [to] owe [from] more.
+  Future<void> addMoney(String kind, String from, String to, int paise, String note) async {
+    await db.from('settlements').insert({
+      'trip_id': trip.id, 'from_member': from, 'to_member': to, 'amount_paise': paise, 'kind': kind,
+      'note': note.trim().isEmpty ? null : note.trim(),
+    });
+    await load();
+  }
+
+  Future<void> deleteMoney(String id) async {
+    final rows = await db.from('settlements').delete().eq('id', id).select('id');
+    if (rows.isEmpty) throw const PostgrestException(message: 'Entry not found');
+    await load();
+  }
+
+  /// Who paid an expense and who shares it equally. No one sharing means it is the payer's own.
+  Future<void> setSplit(Json expense, String payer, List<String> members) async {
+    await db.rpc('set_split', params: {'p_expense': expense['id'], 'p_payer': payer, 'p_members': members});
     await load();
   }
 

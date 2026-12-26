@@ -323,7 +323,6 @@ Future<int> runImport(ImportPlan plan, String key) async {
       final m = await db.from('members').insert({'trip_id': id, 'name': p}).select('id').single();
       members[p.toLowerCase()] = m['id'] as String;
     }
-    final everyone = members.values.toSet().toList();
     for (var b = 0; b * 200 < t.rows.length; b++) {
       final batch = t.rows.skip(b * 200).take(200);
       await saveItems(id, 'import:$key:${base64Url.encode(utf8.encode(t.name.toLowerCase())).replaceAll('=', '')}:$b', [
@@ -336,7 +335,6 @@ Future<int> runImport(ImportPlan plan, String key) async {
             'paid_paise': r.amount - r.unpaid,
             'spent_on': isoDay(r.date),
             if (r.paidBy != null) 'payer_id': members[r.paidBy!.toLowerCase()],
-            'split_ids': everyone,
             if (r.mode != null) ...{
               'mode': r.mode,
               'leg': r.leg ?? guessLeg(r.rideStart ?? r.date, start, end),

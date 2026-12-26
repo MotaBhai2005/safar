@@ -274,6 +274,44 @@ int safeToday(int budget, int committed, List<int> rest) {
   return total == 0 ? left ~/ rest.length : left * rest.first ~/ total;
 }
 
+/// Carry-forward. What each trip day may spend once the days before [today] are over: those
+/// days keep their [plan]; what is left of the budget after spending [before] the trip and on
+/// those days is shared from today to the last day in proportion to the plan (evenly when the
+/// plan is all zero). So money a day did not spend moves to the days ahead, and overspending
+/// takes from them. [spent] is per trip day, day 1 first; [today] is 1-based and clamped to
+/// the trip. Keeps every paisa (largest remainder).
+List<int> rollingBudgets(int budget, int before, List<int> plan, List<int> spent, int today) {
+  final n = plan.length;
+  if (n == 0) return const [];
+  final t = today < 1 ? 1 : (today > n ? n : today);
+  var left = budget - before;
+  for (var i = 0; i < t - 1; i++) {
+    left -= spent[i];
+  }
+  if (left < 0) left = 0;
+  final rest = plan.sublist(t - 1);
+  final planned = rest.fold<int>(0, (a, v) => a + v);
+  final weights = planned == 0 ? List.filled(rest.length, 1) : rest;
+  final total = planned == 0 ? rest.length : planned;
+  final share = [for (final w in weights) left * w ~/ total];
+  var extra = left - share.fold<int>(0, (a, v) => a + v);
+  final order = List.generate(rest.length, (i) => i)
+    ..sort((a, b) => (left * weights[b] % total).compareTo(left * weights[a] % total));
+  for (final i in order) {
+    if (extra-- <= 0) break;
+    share[i]++;
+  }
+  return [...plan.sublist(0, t - 1), ...share];
+}
+
+/// What can still be spent today: today's carried-forward allowance less what today spent.
+int safeTodayRolling(List<int> rolling, List<int> spent, int today) {
+  if (rolling.isEmpty) return 0;
+  final i = (today < 1 ? 1 : (today > rolling.length ? rolling.length : today)) - 1;
+  final v = rolling[i] - spent[i];
+  return v < 0 ? 0 : v;
+}
+
 /// Running low when today's safe amount is under half of today's plan.
 Budget planStatus(int budget, int committed, int safe, int plannedToday) {
   if (budget == 0) return Budget.none;

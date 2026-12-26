@@ -97,6 +97,26 @@ void main() {
     expect(dayBudgets(0, 0, 2, {}), [0, 0]);
   });
 
+  test('unspent money carries forward to the days ahead', () {
+    // 9000 over three even days. Day 1 spent 1000 of 3000: days 2 and 3 share 8000.
+    expect(rollingBudgets(9000, 0, [3000, 3000, 3000], [1000, 0, 0], 2), [3000, 4000, 4000]);
+    // Day 1 overspent by 2000: the days ahead lose it.
+    expect(rollingBudgets(9000, 0, [3000, 3000, 3000], [5000, 0, 0], 2), [3000, 2000, 2000]);
+    // A heavy day keeps its share of what is carried: 2:1 of 7000.
+    expect(rollingBudgets(9000, 0, [2000, 4000, 2000], [2000, 0, 0], 2), [2000, 4667, 2333]);
+    // Before the trip, or on day 1, nothing has been carried yet.
+    expect(rollingBudgets(9000, 0, [3000, 3000, 3000], [0, 0, 0], 1), [3000, 3000, 3000]);
+    // Spending before the trip is already out of the plan, so it is not taken twice.
+    expect(rollingBudgets(9000, 3000, [2000, 2000, 2000], [0, 0, 0], 1), [2000, 2000, 2000]);
+    // Over budget: nothing left for the days ahead. Every paisa kept otherwise.
+    expect(rollingBudgets(9000, 0, [3000, 3000, 3000], [9500, 0, 0], 2), [3000, 0, 0]);
+    expect(rollingBudgets(1000, 0, [0, 0, 0, 0], [0, 0, 0, 0], 2).skip(1).fold<int>(0, (a, v) => a + v), 1000);
+    expect(rollingBudgets(9000, 0, [3000, 3000, 3000], [0, 0, 0], 9), [3000, 3000, 9000]); // last day
+    // Today's safe amount: today's allowance less what today has spent, never below zero.
+    expect(safeTodayRolling([3000, 4000, 4000], [1000, 1500, 0], 2), 2500);
+    expect(safeTodayRolling([3000, 4000, 4000], [1000, 5000, 0], 2), 0);
+  });
+
   test('safe today shares what is left by the plan', () {
     expect(safeToday(10000, 1000, [3000, 3000, 3000]), 3000); // even
     expect(safeToday(10000, 4000, [3000, 1000, 2000]), 3000); // heavy day today

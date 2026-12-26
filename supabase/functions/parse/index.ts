@@ -72,6 +72,9 @@ Rules:
 - category: the closest from the list. The traveller's own categories (after "other") fit
   their purchases best when they apply, e.g. "puja" for camphor or flowers.
 - payer and split_between only when the message says so, using member names. "I" means "Me".
+  Never assume a split or that anyone owes anyone: "hotel 2000" has no split_between, "hotel
+  2000 split with Kiran" is ["Me", "Kiran"], "Kiran paid taxi 300 for both of us" has payer Kiran
+  and split_between ["Me", "Kiran"]. "for all of us"/"sabka" means every member.
 - Never guess an amount. Ask in questions instead.
 - RIDES: a bus, taxi, auto, train, flight, metro, cab, bike or boat ride or ticket gets mode
   (cab, Ola, Uber are taxi; shared jeep or Sumo is taxi; rickshaw is auto), and from_place and
@@ -100,7 +103,7 @@ serve(async (req, db, userId) => {
 
   const [{ data: trip }, { data: members }, { data: rows }, { data: own }] = await Promise.all([
     db.from("trips").select("start_date,end_date,budget_paise").eq("id", trip_id).maybeSingle(),
-    db.from("members").select("id,name").eq("trip_id", trip_id),
+    db.from("members").select("id,name,user_id").eq("trip_id", trip_id),
     db.from("expenses").select("id,label,category,amount_paise,spent_on,dues(advance_paise,due_date,settled)")
       .eq("trip_id", trip_id).order("created_at", { ascending: false }).limit(30),
     db.from("categories").select("name").order("created_at").limit(40),
@@ -185,7 +188,8 @@ serve(async (req, db, userId) => {
   const existing = (rows ?? []).map((e: any) => ({
     id: e.id, label: e.label, amount_paise: e.amount_paise, spent_on: e.spent_on,
   }));
-  const checked = validate(raw, members, existing, today, trip.start_date, ownCategories, trip.end_date);
+  const checked = validate(raw, members, existing, today, trip.start_date, ownCategories, trip.end_date,
+    members.find((m: any) => m.user_id === userId)?.id);
   const plan = validatePlans(raw, trip.start_date, trip.end_date);
   return json({ ...checked, questions: [...checked.questions, ...plan.questions], day_plans: plan.plans });
 });

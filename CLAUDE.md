@@ -101,6 +101,15 @@ Copy is plain, sentence case, and buttons say what they do.
   only while drawing). IDs cannot be shared out; tickets can (a plain copy in the cache,
   removed next time the wallet opens). Deleting the account wipes it. LaunchTheme is not
   AppCompat, which local_auth wants only on Android 8 and below.
+- Dues are never assumed. An expense is split only when the message (or the split editor on
+  the Money tab, `set_split`) names who shares it; with no split it is the payer's own. Ride
+  forms and imports make no split. `validate.ts` asks who shares one when someone else paid.
+- Money by hand (Group tab, "Record money"): `settlements.kind` is settle (Mark paid), gave
+  (from lent to) or owes (to owes from, nothing paid). All three make `to` owe `from` more.
+  Each can be deleted.
+- Carry-forward (`rollingBudgets`): days before today keep their plan; the budget left after
+  spending before the trip and on those days is shared from today on by the plan. "Safe to
+  spend today" is today's share less today's spending.
 
 ## Not built yet
 

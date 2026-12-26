@@ -6,6 +6,7 @@ import '../money.dart';
 import '../theme.dart';
 import 'categories.dart';
 import 'charts.dart';
+import 'group.dart' show editSplit;
 
 /// Charts, all entries and export.
 class MoneyScreen extends StatelessWidget {
@@ -44,16 +45,45 @@ class MoneyScreen extends StatelessWidget {
         },
         child: ListTile(
           contentPadding: EdgeInsets.zero,
-          onTap: () => changeCategory(context, store, e),
+          onTap: () => _change(context, e),
           title: Text(e['label']),
           subtitle: Text([
             if (showDate) shortDate(DateTime.parse(e['spent_on'])),
             e['category'],
             'paid by ${store.memberName(e['payer_id'])}',
+            if (((e['splits'] as List?) ?? const []).isNotEmpty) 'shared by ${(e['splits'] as List).length}',
           ].join(', ')),
           trailing: Text(rupees(e['amount_paise']), style: numerals(18)),
         ),
       );
+
+  /// Category, or with others on the trip, who paid and who shares it.
+  Future<void> _change(BuildContext context, Json e) async {
+    if (store.members.length < 2) return changeCategory(context, store, e);
+    final pick = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.category_outlined),
+            title: const Text('Change category'),
+            onTap: () => Navigator.pop(context, 'category'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.group_outlined),
+            title: const Text('Change who paid and who shares it'),
+            onTap: () => Navigator.pop(context, 'split'),
+          ),
+        ]),
+      ),
+    );
+    if (!context.mounted) return;
+    if (pick == 'category') {
+      await changeCategory(context, store, e);
+    } else if (pick == 'split') {
+      await editSplit(context, store, e);
+    }
+  }
 
   /// A group heading: what part of the trip, and what it came to.
   Widget _group(String label, int total, {String? note, int? planned}) => Padding(
@@ -113,14 +143,14 @@ class MoneyScreen extends StatelessWidget {
         ],
         Padding(padding: const EdgeInsets.only(top: 8), child: Text('Entries', style: numerals(22))),
         if (store.expenses.isNotEmpty)
-          const Text('Tap an entry to change its category. Swipe left to delete it.',
+          const Text('Tap an entry to change it. Swipe left to delete it.',
               style: TextStyle(color: C.muted, fontSize: 13)),
         for (final d in store.days) ...[
           () {
             final n = d.label.startsWith('Day ') ? int.tryParse(d.label.split(RegExp(r'[ ,]'))[1]) : null;
             final plan = n == null ? null : store.plans[n];
             return _group(d.label, d.total,
-                planned: n == null || store.trip.budget == 0 ? null : store.dayBudget[n - 1],
+                planned: n == null || store.trip.budget == 0 ? null : store.rollingBudget[n - 1],
                 note: d.label == 'Before the trip'
                     ? 'Bought ahead of the trip. Counts against the budget.'
                     : (plan == null || plan.note.isEmpty ? null : plan.note));

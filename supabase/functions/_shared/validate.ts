@@ -61,6 +61,8 @@ export function validate(
   /** The traveller's own categories, offered alongside the built-in ones. */
   ownCategories: string[] = [],
   tripEnd?: string,
+  /** The member who records the trip ("Me"). */
+  meId?: string,
 ): { items: Item[]; questions: string[] } {
   const allowed = new Set([...CATEGORIES, ...ownCategories]);
   const questions: string[] = Array.isArray(raw?.questions)
@@ -132,9 +134,12 @@ export function validate(
     const named: string[] = Array.isArray(r.split_between) ? r.split_between : [];
     const ids = named.map((n) => byName.get(String(n).toLowerCase())).filter(Boolean) as string[];
     if (ids.length !== named.length) questions.push(`Who should ${label} be split between?`);
-    // New entries default to everyone; updates keep their split unless one is named.
+    // Only a split the message names. Without one the expense is the payer's own and nobody
+    // owes anything for it: dues are never assumed. Updates keep their split unless one is named.
     if (ids.length) item.split_ids = ids;
-    else if (!update) item.split_ids = members.map((m) => m.id);
+    else if (!update && item.payer_id && item.payer_id !== meId) {
+      questions.push(`${r.payer} paid for ${label}. Who shares it? Until you say, nobody owes anything for it.`);
+    }
 
     if (!update) {
       const day = Date.parse(item.spent_on ?? today);

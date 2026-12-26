@@ -504,7 +504,6 @@ Future<void> addRide(BuildContext context, TripStore store) async {
     'amount_paise': paise,
     'paid_paise': paise,
     'spent_on': isoDay(start),
-    'split_ids': [for (final m in store.members) m['id']],
     'mode': mode,
     'leg': leg ?? guessLeg(start, t.start, t.end),
     if (place(from) != null) 'from_place': place(from),

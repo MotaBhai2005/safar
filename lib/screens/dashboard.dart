@@ -155,7 +155,8 @@ class _DashboardState extends State<Dashboard> {
       final d = tripDay(DateTime.parse(e['spent_on']), t.start, t.end).order;
       if (d >= 1 && d <= s.tripDays) spentOn[d] = (spentOn[d] ?? 0) + (e['amount_paise'] as int);
     }
-    final budgets = s.dayBudget;
+    // Days from today on include what earlier days did not spend, or overspent.
+    final budgets = s.rollingBudget, planned = s.dayBudget;
     final started = !DateTime.now().isBefore(t.start);
     return Panel(
       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -182,6 +183,11 @@ class _DashboardState extends State<Dashboard> {
                 ),
                 Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                   Text(rupees(t.budget == 0 ? spent : budgets[d - 1]), style: numerals(15)),
+                  if (isToday && t.budget > 0 && budgets[d - 1] != planned[d - 1])
+                    Text(budgets[d - 1] > planned[d - 1]
+                            ? '${rupees(budgets[d - 1] - planned[d - 1])} carried in'
+                            : '${rupees(planned[d - 1] - budgets[d - 1])} less, earlier days went over',
+                        style: TextStyle(fontSize: 12, color: budgets[d - 1] > planned[d - 1] ? C.clear : C.signal)),
                   if (spent > 0 && t.budget > 0)
                     Text('${rupees(spent)} spent',
                         style: TextStyle(fontSize: 12, color: spent > budgets[d - 1] ? C.signal : C.muted)),
