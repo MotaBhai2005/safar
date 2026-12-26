@@ -108,6 +108,8 @@ Copy is plain, sentence case, and buttons say what they do.
 - Dues are never assumed. An expense is split only when the message (or the split editor on
   the Money tab, `set_split`) names who shares it; with no split it is the payer's own. Ride
   forms and imports make no split. `validate.ts` asks who shares one when someone else paid.
+  Wrong splits come off in Group ("Check the N shared expenses": untick, save once, Undo) or
+  per entry on the Money tab; `set_splits` (0014) replaces many in one call.
 - Money by hand (Group tab, "Record money"): `settlements.kind` is settle (Mark paid), gave
   (from lent to) or owes (to owes from, nothing paid). All three make `to` owe `from` more.
   Each can be deleted.

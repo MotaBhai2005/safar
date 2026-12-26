@@ -139,7 +139,8 @@ String localMoneyId(String opId) => 'local:$opId';
 /// Kinds: due_paid {expense}; money {from, to, paise, money_kind, note}; delete_money {money};
 /// split {expense, payer, members}; category {expense, category}; delete_expense {expense};
 /// edit {expense, label, paise, paid, due_date}: a new label and amount, and what is paid of it;
-/// due_unpaid {expense} and delete_money_key {key}: undoing Mark paid and recorded money.
+/// due_unpaid {expense} and delete_money_key {key}: undoing Mark paid and recorded money;
+/// splits {items: [{expense, members}], before: same}: who shares many expenses at once.
 void applyOp(Map<String, dynamic> op, List<Map<String, dynamic>> expenses, List<Map<String, dynamic>> settlements) {
   Map<String, dynamic>? expense() {
     for (final e in expenses) {
@@ -186,6 +187,12 @@ void applyOp(Map<String, dynamic> op, List<Map<String, dynamic>> expenses, List<
       }
     case 'category':
       expense()?['category'] = op['category'];
+    case 'splits':
+      final byId = {for (final e in expenses) e['id']: e};
+      for (final it in op['items'] as List) {
+        final e = byId[it['expense']];
+        if (e != null) e['splits'] = [for (final m in it['members'] as List) {'member_id': m}];
+      }
     case 'delete_expense':
       expenses.removeWhere((e) => e['id'] == op['expense']);
     case 'edit':

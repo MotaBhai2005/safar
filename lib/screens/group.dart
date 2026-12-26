@@ -151,6 +151,7 @@ class GroupScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final transfers = settleUp(store.memberBalances);
+    final sharedCount = store.expenses.where((e) => ((e['splits'] as List?) ?? const []).isNotEmpty).length;
     final money = [...store.settlements]..sort((a, b) => '${b['paid_on']}'.compareTo('${a['paid_on']}'));
     return ListView(padding: const EdgeInsets.all(16), children: [
       Text('Who owes whom', style: numerals(18)),
@@ -158,6 +159,15 @@ class GroupScreen extends StatelessWidget {
           style: TextStyle(color: C.muted, fontSize: 13)),
       const SizedBox(height: 8),
       if (transfers.isEmpty) const Panel(child: Text('Everyone is settled.')),
+      if (sharedCount > 0)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SharedReview(store))),
+            icon: const Icon(Icons.call_split),
+            label: Text('Wrong? Check the $sharedCount shared ${sharedCount == 1 ? 'expense' : 'expenses'}'),
+          ),
+        ),
       for (final t in transfers)
         Panel(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -282,5 +292,92 @@ Future<void> editSplit(BuildContext context, TripStore store, Json expense) asyn
     if (context.mounted) toast(context, sent ? 'Split saved.' : 'Split saved on the phone. It is sent when you are online.');
   } catch (e) {
     if (context.mounted) toast(context, failMessage('Split not saved', e));
+  }
+}
+
+/// Every shared expense, to take off the ones that were not shared. Untick, then save once;
+/// an unticked one becomes the payer's own. Undo puts the splits back.
+class SharedReview extends StatefulWidget {
+  const SharedReview(this.store, {super.key});
+  final TripStore store;
+
+  @override
+  State<SharedReview> createState() => _SharedReviewState();
+}
+
+class _SharedReviewState extends State<SharedReview> {
+  TripStore get store => widget.store;
+  final notShared = <String>{};
+  bool saving = false;
+
+  List<Json> get shared => [
+        for (final e in store.expenses)
+          if (((e['splits'] as List?) ?? const []).isNotEmpty) e,
+      ]..sort((a, b) => '${b['spent_on']}'.compareTo('${a['spent_on']}'));
+
+  Future<void> _save() async {
+    setState(() => saving = true);
+    try {
+      final n = notShared.length;
+      await store.setSplits({for (final id in notShared) id: <String>[]});
+      final op = store.lastChange;
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.pop(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(SnackBar(
+        duration: const Duration(seconds: 8),
+        content: Text('$n ${n == 1 ? 'entry is' : 'entries are'} no longer shared.'),
+        action: op == null ? null : SnackBarAction(label: 'Undo', onPressed: () => store.undo(op)),
+      ));
+    } catch (e) {
+      if (mounted) {
+        setState(() => saving = false);
+        toast(context, failMessage('Not saved', e));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = shared;
+    final allOff = list.isNotEmpty && notShared.length == list.length;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Shared expenses'), actions: [
+        if (list.isNotEmpty)
+          TextButton(
+            onPressed: () => setState(() => allOff
+                ? notShared.clear()
+                : notShared.addAll([for (final e in list) e['id'] as String])),
+            child: Text(allOff ? 'Tick all' : 'Untick all'),
+          ),
+      ]),
+      body: list.isEmpty
+          ? const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('No expense is shared.')))
+          : ListView(children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 12, 16, 8),
+                child: Text('Untick what was not shared. It becomes the payer\'s own and leaves Who owes whom.',
+                    style: TextStyle(color: C.muted)),
+              ),
+              for (final e in list)
+                CheckboxListTile(
+                  value: !notShared.contains(e['id']),
+                  onChanged: (on) => setState(() => on == true ? notShared.remove(e['id']) : notShared.add(e['id'])),
+                  title: Text(e['label']),
+                  subtitle: Text('${shortDate(DateTime.parse(e['spent_on']))} · paid by ${store.memberName(e['payer_id'])}'
+                      ' · shared by ${(e['splits'] as List).length}'),
+                  secondary: Text(rupees(e['amount_paise']), style: numerals(16)),
+                ),
+              const SizedBox(height: 88),
+            ]),
+      floatingActionButton: notShared.isEmpty
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: saving ? null : _save,
+              icon: const Icon(Icons.check),
+              label: Text('Save: ${notShared.length} not shared'),
+            ),
+    );
   }
 }

@@ -87,4 +87,17 @@ void main() {
     applyOp({'id': 'o4', 'kind': 'delete_money_key', 'key': moneyKey('o3')}, expenses, settlements);
     expect(settlements.map((s) => s['id']), ['s9']);
   });
+
+  test('many splits at once: removed together, and put back', () {
+    final expenses = <Map<String, dynamic>>[
+      {'id': 'e1', 'splits': [{'member_id': 'me'}, {'member_id': 'raj'}]},
+      {'id': 'e2', 'splits': [{'member_id': 'me'}, {'member_id': 'raj'}]},
+    ];
+    applyOp({'id': 'o1', 'kind': 'splits', 'items': [
+      {'expense': 'e1', 'members': <String>[]}, {'expense': 'e2', 'members': <String>[]}, {'expense': 'gone', 'members': <String>[]},
+    ]}, expenses, []);
+    expect(expenses.every((e) => (e['splits'] as List).isEmpty), isTrue);
+    applyOp({'id': 'o2', 'kind': 'splits', 'items': [{'expense': 'e2', 'members': ['me', 'raj']}]}, expenses, []);
+    expect([for (final s in expenses[1]['splits'] as List) s['member_id']], ['me', 'raj']);
+  });
 }

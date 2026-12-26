@@ -39,6 +39,7 @@ async function database() {
   await db.exec(sql("0010_money_from_chat.sql"));
   await db.exec(sql("0011_orphan_bills.sql"));
   await db.exec(sql("0013_passengers_and_wishlist.sql"));
+  await db.exec(sql("0014_set_splits.sql"));
   // 0012 schedules the cleanup with pg_cron, pg_net and Vault, which PGlite does not have.
   return db;
 }
@@ -744,4 +745,32 @@ test("typed messages: a split or payer the words never state is dropped; before 
   const bill = validate({ questions: [], items: [{ label: "dinner", category: "food", total_rupees: 900, split_between: ["Me", "Kiran"] }] },
     members, [], "2026-12-27", undefined, [], undefined, { meId: "m1" });
   assert.deepEqual(bill.items[0].split_ids, ["m1", "m2"]);
+});
+
+test("set_splits: many at once, undo restores, owner only", async () => {
+  const db = await database();
+  await as(db, A);
+  const trip = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Harshil','2026-12-17','2026-12-27') returning id`,
+  )).rows[0].id;
+  const me = (await db.query(`select id from members`)).rows[0].id;
+  const raj = (await db.query(`insert into members (trip_id,name) values ($1,'Raj') returning id`, [trip])).rows[0].id;
+  await db.query(`select save_items($1,'k',$2::jsonb)`, [trip, JSON.stringify([
+    { action: "add", label: "taxi", category: "travel", amount_paise: 83500, split_ids: [me, raj] },
+    { action: "add", label: "chai", category: "food", amount_paise: 3000, split_ids: [me, raj] },
+  ])]);
+  const ids = (await db.query(`select id from expenses order by label`)).rows.map((r) => r.id);
+  const n = (await db.query(`select set_splits($1,$2::jsonb) n`, [trip, JSON.stringify(ids.map((e) => ({ expense: e, members: [] })))])).rows[0].n;
+  assert.equal(n, 2);
+  assert.equal((await db.query(`select * from splits`)).rows.length, 0);
+  await db.query(`select set_splits($1,$2::jsonb)`, [trip, JSON.stringify([{ expense: ids[1], members: [me, raj] }])]);
+  assert.equal((await db.query(`select * from splits where expense_id=$1`, [ids[1]])).rows.length, 2); // undo
+
+  await as(db, B);
+  await assert.rejects(db.query(`select set_splits($1,$2::jsonb)`, [trip, JSON.stringify([{ expense: ids[0], members: [] }])]), /not your trip/);
+  const other = (await db.query(
+    `insert into trips (name,start_date,end_date) values ('Mine','2026-12-17','2026-12-27') returning id`)).rows[0].id;
+  await assert.rejects(db.query(`select set_splits($1,$2::jsonb)`, [other, JSON.stringify([{ expense: ids[1], members: [] }])]), /expense not found/);
+  await as(db, A);
+  assert.equal((await db.query(`select * from splits`)).rows.length, 2);
 });

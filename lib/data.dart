@@ -152,6 +152,7 @@ class TripStore extends ChangeNotifier {
         'delete_expense' => 'An entry deleted offline was not deleted',
         'edit' => 'An amount changed offline was not saved',
         'due_unpaid' || 'delete_money_key' => 'An undo made offline was not saved',
+        'splits' => 'Splits changed offline were not saved',
         _ => 'A change made offline was not saved',
       };
 
@@ -175,6 +176,8 @@ class TripStore extends ChangeNotifier {
         await db.rpc('set_split', params: {'p_expense': op['expense'], 'p_payer': op['payer'], 'p_members': op['members']});
       case 'category':
         await db.from('expenses').update({'category': op['category']}).eq('id', op['expense']);
+      case 'splits':
+        await db.rpc('set_splits', params: {'p_trip': trip.id, 'p_items': op['items']});
       case 'delete_expense':
         await db.from('expenses').delete().eq('id', op['expense']);
       case 'edit':
@@ -366,7 +369,7 @@ class TripStore extends ChangeNotifier {
   }
 
   /// Takes back a change: one still waiting is simply dropped; one sent is reversed. Only
-  /// Mark paid and recorded money can be undone this way.
+  /// Mark paid, recorded money and bulk split changes can be undone this way.
   Future<void> undo(Json op) async {
     if ((await outbox.all()).any((o) => o['id'] == op['id'])) {
       await outbox.remove(op['id']);
@@ -378,6 +381,8 @@ class TripStore extends ChangeNotifier {
         await _change({'kind': 'due_unpaid', 'expense': op['expense']});
       case 'money':
         await _change({'kind': 'delete_money_key', 'key': moneyKey(op['id'])});
+      case 'splits':
+        await _change({'kind': 'splits', 'items': op['before'], 'before': op['items']});
     }
   }
 
@@ -405,6 +410,20 @@ class TripStore extends ChangeNotifier {
   }
 
   /// Who paid an expense and who shares it equally. No one sharing means it is the payer's own.
+  /// Who shares each expense, by id; an empty list makes it the payer's own. One call for
+  /// any number (removing wrong splits in bulk). Undo puts the old sharers back.
+  Future<bool> setSplits(Map<String, List<String>> members) {
+    final byId = {for (final e in expenses) e['id']: e};
+    return _change({
+      'kind': 'splits',
+      'items': [for (final m in members.entries) {'expense': m.key, 'members': m.value}],
+      'before': [
+        for (final id in members.keys)
+          {'expense': id, 'members': [for (final s in (byId[id]?['splits'] as List?) ?? const []) s['member_id']]},
+      ],
+    });
+  }
+
   Future<bool> setSplit(Json expense, String payer, List<String> members) =>
       _change({'kind': 'split', 'expense': expense['id'], 'payer': payer, 'members': members});
 

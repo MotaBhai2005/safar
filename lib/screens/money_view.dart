@@ -248,6 +248,12 @@ class _MoneyState extends State<MoneyScreen> {
             title: const Text('Change category'),
             onTap: () => Navigator.pop(context, 'category'),
           ),
+          if (((e['splits'] as List?) ?? const []).isNotEmpty)
+            ListTile(
+              leading: const Icon(Icons.person_outline),
+              title: const Text('Not shared: make it the payer\'s own'),
+              onTap: () => Navigator.pop(context, 'unshare'),
+            ),
           if (store.members.length > 1)
             ListTile(
               leading: const Icon(Icons.group_outlined),
@@ -258,7 +264,15 @@ class _MoneyState extends State<MoneyScreen> {
       ),
     );
     if (!context.mounted) return;
-    if (pick == 'amount') {
+    if (pick == 'unshare') {
+      try {
+        await store.setSplits({e['id'] as String: <String>[]});
+        final op = store.lastChange;
+        if (op != null && context.mounted) toastUndo(context, '${e['label']} is no longer shared.', () => store.undo(op));
+      } catch (err) {
+        if (context.mounted) toast(context, failMessage('Not changed', err));
+      }
+    } else if (pick == 'amount') {
       await _editAmount(context, e);
     } else if (pick == 'category') {
       await changeCategory(context, store, e);
