@@ -40,3 +40,10 @@ Keep API keys in Supabase secrets only. Never commit `env.json`.
 
 - Server and database: `cd tests && npm install && npm test`
 - App maths: `flutter test`
+
+Live parsing check (T13): 30 sample messages through the deployed `parse`, on a throwaway
+trip that is deleted after. Uses 30 of the 200 Gemini calls a day.
+```
+cd tests
+SAFAR_EMAIL=you@example.com SAFAR_PASSWORD=... node parse_eval.mjs
+```

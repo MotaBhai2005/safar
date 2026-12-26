@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { matchPassenger, validate, validateMoney, validatePlans } from "../supabase/functions/_shared/validate.ts";
+import { matchPassenger, nameScore, validate, validateMoney, validatePlans } from "../supabase/functions/_shared/validate.ts";
 import { toHalts } from "../supabase/functions/_shared/train.ts";
 
 const sql = (f) => readFileSync(new URL(`../supabase/migrations/${f}`, import.meta.url), "utf8");
@@ -571,14 +571,72 @@ test("validate tickets: passengers matched to members, booking ref cleaned, noth
   const t = out.items[0];
   assert.equal(t.booking_ref, "4251234567");
   assert.deepEqual(t.passengers, [
-    { name: "RUDRA N SAMANTARAY", seat: "S4 32 LB" }, // "Rudra Samantaray" is not a prefix: not guessed
+    { name: "RUDRA N SAMANTARAY", seat: "S4 32 LB", member_id: "m1" }, // the profile name, with an initial
     { name: "Kiran Das", seat: "S4 33 MB", member_id: "m2" },
     { name: "Someone Else" },
   ]);
-  assert.equal(t.split_ids, undefined); // travelling together is not sharing the cost
-  assert.equal(matchPassenger("RUDRA SAMANTARAY", members, "m1", "Rudra Samantaray"), "m1");
-  assert.equal(matchPassenger("Rudra", members, "m1", "Rudra Samantaray"), undefined);
-  assert.equal(matchPassenger("Kiran", [...members, { id: "m4", name: "Kiran" }], "m1"), undefined); // two fit
+  assert.equal(t.split_ids, undefined); // someone on it is not on the trip: ask, do not split
+  assert.match(out.questions[0], /Someone Else is on the ticket but not matched/);
+});
+
+test("a group ticket is split between its travellers when every one is on the trip", () => {
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Kiran" }, { id: "m3", name: "Asha Rao" }];
+  const ticket = (passengers, extra = {}) => validate({
+    questions: [],
+    items: [{ label: "Train Puri to New Delhi", category: "travel", total_rupees: 5400, mode: "train", passengers, ...extra }],
+  }, members, [], "2026-12-17", undefined, [], undefined, { meId: "m1", meName: "Rudranarayan Samantaray" });
+
+  const all = ticket([{ name: "MR RUDRANARAYAN SAM" }, { name: "KIRAN KUMAR" }, { name: "MS ASHA RAO" }]);
+  assert.deepEqual(all.items[0].split_ids, ["m1", "m2", "m3"]);
+  assert.equal(all.items[0].split_from_ticket, true);
+  assert.equal(all.questions.length, 0);
+
+  // The message's own split wins over the ticket's travellers.
+  const mine = ticket([{ name: "Rudranarayan Samantaray" }, { name: "Kiran" }], { split_between: ["Me"] });
+  assert.deepEqual(mine.items[0].split_ids, ["m1"]);
+  assert.equal(mine.items[0].split_from_ticket, undefined);
+
+  // A ticket for one person is not a group ticket.
+  assert.equal(ticket([{ name: "Kiran" }]).items[0].split_ids, undefined);
+
+  // Without a profile name "Me" cannot be found, and the question says how to fix it.
+  const noName = validate({ questions: [], items: [{ label: "Bus", category: "travel", total_rupees: 900, mode: "bus",
+    passengers: [{ name: "Rudra Samantaray" }, { name: "Kiran" }] }] }, members, [], "2026-12-17", undefined, [], undefined, { meId: "m1" });
+  assert.equal(noName.items[0].split_ids, undefined);
+  assert.match(noName.questions[0], /add your name in Profile/);
+
+  // Two travellers taken for the same member: neither is used.
+  const twins = ticket([{ name: "Kiran Das" }, { name: "Kiran Rao" }]);
+  assert.deepEqual(twins.items[0].passengers.map((p) => p.member_id), [undefined, undefined]);
+});
+
+test("names: initials, titles, cut-off names and one-letter spellings fit; guesses do not", () => {
+  const s = nameScore;
+  assert.equal(s("RUDRA N SAMANTARAY", "Rudra Narayan Samantaray"), 4);
+  assert.equal(s("R N SAMANTARAY", "Rudra Samantaray"), 4);
+  assert.equal(s("RUDRA SAMANTRAY", "Rudra Samantaray"), 4); // one letter off
+  assert.equal(s("RUDRANARAYAN SAM", "Rudranarayan Samantaray"), 4); // IRCTC cut it short
+  assert.equal(s("Mr. Kiran Das", "Kiran"), 2);
+  assert.equal(s("SMT ASHA RAO", "Asha Rao"), 4);
+  assert.equal(s("ASHA PATEL", "Asha Rao"), 0); // another Asha
+  assert.equal(s("DAS KIRAN", "Kiran"), 1); // surname first: too weak to use
+  assert.equal(s("R", "Rudra"), 0);
+  assert.equal(s("Kiran", "K Das"), 0);
+  assert.equal(s("RAVI SAMANTARAY", "Rudra Samantaray"), 0);
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Ravi Samantaray" }];
+  assert.equal(matchPassenger("R SAMANTARAY", members, "m1", "Rudra Samantaray"), undefined); // Rudra or Ravi
+  assert.equal(matchPassenger("RAVI SAMANTARAY", members, "m1", "Rudra Samantaray"), "m2");
+});
+
+test("names in a message resolve the same way: I, the profile name, a full name", () => {
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Kiran" }];
+  const out = validate({ questions: [], items: [
+    { label: "dinner", category: "food", total_rupees: 800, payer: "Kiran Das", split_between: ["Rudra", "kiran"] },
+  ] }, members, [], "2026-12-17", undefined, [], undefined, { meId: "m1", meName: "Rudra Samantaray" });
+  assert.equal(out.items[0].payer_id, "m2");
+  assert.deepEqual(out.items[0].split_ids, ["m1", "m2"]);
+  const money = validateMoney({ money: [{ kind: "gave", who: "main", whom: "Kiran Das", amount_rupees: 500 }] }, members, "m1");
+  assert.deepEqual(money.money, [{ kind: "gave", from_member: "m1", to_member: "m2", amount_paise: 50000 }]);
 });
 
 test("save_items keeps passengers and booking ref; wishlist is the owner's only", async () => {

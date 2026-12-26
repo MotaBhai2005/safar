@@ -117,9 +117,13 @@ Copy is plain, sentence case, and buttons say what they do.
   in noBackupFilesDir (photos would pass Android's 25 MB backup limit), never uploaded or sent
   to the model; goes with its trip or the account. Opens from Home and the trip menu.
 - Tickets: `parse` reads passengers (name and seat only; never ages, IDs or phone numbers)
-  and booking_ref (PNR) into `expenses.passengers` / `booking_ref` (0013). `matchPassenger`
-  ties a name to a member (or to the profile name for "Me"), only when exactly one fits.
-  Who travels is not who pays: the preview offers "Split between ..." but never splits.
+  and booking_ref (PNR) into `expenses.passengers` / `booking_ref` (0013). `nameScore`
+  matches ticket names (initials, titles, IRCTC's cut-off names, one-letter spellings) to
+  members, and to the profile name (`full_name`) for "Me"; `matchPassenger` takes the best
+  only when no one else scores as well. A group ticket whose travellers are all on the trip
+  is split between them (`split_from_ticket`; the preview says so and offers "Don't split");
+  if anyone is unknown it asks instead. A split in the message wins. Names typed in messages
+  resolve the same way (`resolvePerson`: "I", "main", "mu", your first name, full names).
   A ticket outside the trip offers to widen its dates (`suggestTripDates`, at most 30 days).
 - Money tab filters (`SpendFilter`): day range, categories, leave out before the trip;
   combined. Totals, ring and entries follow them; the spending line always shows everything.
@@ -149,5 +153,6 @@ finder, R18 SOS, PDF export. Tables `bookings`, `reminders`, `checklist_items` a
 
 - An unsaved preview is lost if the trip screen or app is closed. Persist it.
 - A message read later is dated the day it is saved, not the day it was typed.
-- Parsing needs the 30 sample messages from T13.
+- T13's 30 messages are in `tests/parse_samples.json`; `tests/parse_eval.mjs` runs them
+  against the live `parse` (your login, a throwaway trip). Text only: add bills and tickets.
 - Mark-paid on dues and splits needs a connection.

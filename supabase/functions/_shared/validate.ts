@@ -34,21 +34,97 @@ export interface Item {
   passengers?: Passenger[];
   /** PNR or booking ID. */
   booking_ref?: string;
+  /** The split came from the travellers named on the ticket, not from the message. */
+  split_from_ticket?: boolean;
 }
 
 export interface Passenger { name: string; seat?: string; member_id?: string }
 
-/** A ticket's name fits a member when it is the member's name, or starts with it as a word
- *  ("RUDRA N SAMANTARAY" fits "Rudra"). The recorder ("Me") fits by [meName]. */
-export function matchPassenger(name: string, members: Member[], meId?: string, meName?: string): string | undefined {
-  const n = name.trim().toLowerCase().replace(/\s+/g, " ");
-  const fits = (m: string) => {
-    const k = m.trim().toLowerCase().replace(/\s+/g, " ");
-    return k.length > 1 && (n === k || n.startsWith(k + " "));
+const TITLES = new Set(["mr", "mrs", "ms", "miss", "master", "mstr", "dr", "shri", "sri", "smt", "kumari", "kum", "mx", "prof"]);
+
+/** A name as words: lower case, no accents, no titles or punctuation. Indian scripts are kept. */
+export function nameWords(s: string): string[] {
+  return s.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z\u0900-\u0dff\s]/g, " ").split(/\s+/).filter((w) => w && !TITLES.has(w));
+}
+
+/** Edit distance, stopping early once it passes [max]. */
+function near(a: string, b: string, max: number): boolean {
+  if (Math.abs(a.length - b.length) > max) return false;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    if (Math.min(...row) > max) return false;
+    prev = row;
+  }
+  return prev[b.length] <= max;
+}
+
+/** One word of a ticket name against one word of a known name: the same, an initial of it
+ *  ("R" for Rudra), cut short by the booking site (at least 3 letters at the end of the name,
+ *  4 elsewhere), or one letter off in a longer name (Samantray, Samantaray). */
+function wordFits(t: string, k: string, lastOnTicket: boolean): boolean {
+  if (t === k) return true;
+  if (t.length === 1 || k.length === 1) return t[0] === k[0];
+  const short = t.length < k.length ? t : k, long = t.length < k.length ? k : t;
+  if (long.startsWith(short) && short.length >= (lastOnTicket && short === t ? 3 : 4)) return true;
+  return short.length >= 5 && near(t, k, 1);
+}
+
+/** How well a name on a ticket fits a known name. 0: not them. 2: the first name fits and the
+ *  known name has no more to check. 3: first and last names fit. 4: every known word fits.
+ *  A one-word known name that is only a surname on the ticket scores 1, too weak to use. */
+export function nameScore(ticket: string, known: string): number {
+  const t = nameWords(ticket), k = nameWords(known);
+  if (!t.length || !k.length || k.every((w) => w.length === 1)) return 0;
+  const used = new Set<number>();
+  const fit = (w: string, from = 0) => {
+    for (let i = from; i < t.length; i++) {
+      if (!used.has(i) && wordFits(t[i], w, i === t.length - 1)) {
+        used.add(i);
+        return true;
+      }
+    }
+    return false;
   };
-  const hits = members.filter((m) => m.id !== meId && fits(m.name)).map((m) => m.id);
-  if (meId && meName && fits(meName)) hits.push(meId);
-  return hits.length === 1 ? hits[0] : undefined; // two members fit: do not guess
+  // The first name must lead the ticket name; IRCTC and airlines print it first.
+  if (!wordFits(t[0], k[0], t.length === 1)) return k.length === 1 && fit(k[0], 1) ? 1 : 0;
+  used.add(0);
+  if (k.length === 1) return t[0].length === 1 ? 0 : 2; // "R" alone is not enough for "Rudra"
+  const last = k[k.length - 1];
+  if (last.length === 1 || !fit(last, 1)) return 0; // a surname is never just an initial
+  const middle = k.slice(1, -1);
+  return middle.every((w) => fit(w, 1)) ? 4 : 3;
+}
+
+/** A person named in a message: a member's name, "I"/"me" (also Hindi and Odia), your own
+ *  first name if no one else on the trip has it, or a name close enough to exactly one person
+ *  ("Kiran Das" for Kiran). Undefined when nobody, or more than one, fits. */
+export function resolvePerson(n: unknown, members: Member[], meId?: string, meName?: string): string | undefined {
+  const s = String(n ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!s) return undefined;
+  if (meId && ["i", "me", "myself", "main", "mai", "mu", "mo"].includes(s)) return meId;
+  const exact = members.find((m) => m.name.trim().toLowerCase() === s);
+  if (exact) return exact.id;
+  const w = nameWords(s), first = meName ? nameWords(meName)[0] : undefined;
+  if (meId && first && w.length === 1 && w[0] === first &&
+      !members.some((m) => m.id !== meId && nameWords(m.name)[0] === first)) return meId;
+  return matchPassenger(s, members, meId, meName);
+}
+
+/** The member a ticket name belongs to: the best-scoring one, at 2 or more, and only if no
+ *  other member scores as well. The recorder ("Me") is known by [meName], the profile name. */
+export function matchPassenger(name: string, members: Member[], meId?: string, meName?: string): string | undefined {
+  const scored = members
+    .filter((m) => m.id !== meId)
+    .map((m) => ({ id: m.id, s: nameScore(name, m.name) }));
+  if (meId && meName) scored.push({ id: meId, s: nameScore(name, meName) });
+  const best = Math.max(0, ...scored.map((x) => x.s));
+  const top = scored.filter((x) => x.s === best);
+  return best >= 2 && top.length === 1 ? top[0].id : undefined; // two fit as well: do not guess
 }
 
 /** The part of the trip a ride belongs to, when the message does not say: rides before the
@@ -95,7 +171,7 @@ export function validate(
     ? raw.questions.filter((q: unknown) => typeof q === "string").slice(0, 5)
     : [];
   const items: Item[] = [];
-  const byName = new Map(members.map((m) => [m.name.toLowerCase(), m.id]));
+  const who = (n: unknown) => resolvePerson(n, members, meId, meName);
 
   for (const r of Array.isArray(raw?.items) ? raw.items.slice(0, 50) : []) {
     const label = typeof r?.label === "string" ? r.label.trim().slice(0, 80) : "";
@@ -156,6 +232,7 @@ export function validate(
     }
 
     // Ticket details. Only a name and a seat per traveller: no ages, IDs or phone numbers.
+    let travellers: string[] | undefined; // members the ticket is for, when every one is known
     if (Array.isArray(r.passengers)) {
       const seen = new Set<string>();
       const list: Passenger[] = [];
@@ -167,23 +244,41 @@ export function validate(
         const id = matchPassenger(name, members, meId, meName);
         list.push({ name, ...(seat ? { seat } : {}), ...(id ? { member_id: id } : {}) });
       }
+      // Two travellers taken for the same person: neither is certain.
+      const count = new Map<string, number>();
+      for (const p of list) if (p.member_id) count.set(p.member_id, (count.get(p.member_id) ?? 0) + 1);
+      for (const p of list) if (p.member_id && count.get(p.member_id)! > 1) delete p.member_id;
       if (list.length) item.passengers = list;
+      const unknown = list.filter((p) => !p.member_id).map((p) => p.name);
+      if (list.length > 1 && !unknown.length) travellers = list.map((p) => p.member_id!);
+      else if (list.length > 1 && !update) {
+        questions.push(`${label}: ${unknown.join(", ")} ${unknown.length === 1 ? "is" : "are"} on the ticket but not ` +
+          `matched to anyone on this trip. Add them in Group and resend, or tell me who shares it.` +
+          (meId && !meName ? " If one is you, add your name in Profile so I can find you on tickets." : ""));
+      }
     }
     const ref = String(r.booking_ref ?? "").replace(/[\s-]/g, "").toUpperCase();
     if (/^[A-Z0-9]{4,20}$/.test(ref)) item.booking_ref = ref;
 
     if (typeof r.payer === "string" && r.payer) {
-      const id = byName.get(r.payer.toLowerCase());
+      const id = who(r.payer);
       if (id) item.payer_id = id;
-      else questions.push(`${r.payer} is not in this trip. Add them in Money, then resend.`);
+      else questions.push(`${r.payer} is not in this trip. Add them in Group, then resend.`);
     }
     const named: string[] = Array.isArray(r.split_between) ? r.split_between : [];
-    const ids = named.map((n) => byName.get(String(n).toLowerCase())).filter(Boolean) as string[];
-    if (ids.length !== named.length) questions.push(`Who should ${label} be split between?`);
-    // Only a split the message names. Without one the expense is the payer's own and nobody
-    // owes anything for it: dues are never assumed. Updates keep their split unless one is named.
+    const ids = [...new Set(named.map(who).filter(Boolean) as string[])];
+    if (ids.length !== new Set(named.map((n) => String(n).trim().toLowerCase())).size) {
+      questions.push(`Who should ${label} be split between?`);
+    }
+    // Only a split that was stated. The message can say it; a group ticket says it by naming
+    // its travellers, so it is split between them when every one is someone on the trip.
+    // Without either the expense is the payer's own: dues are never assumed. Updates keep
+    // their split unless one is named.
     if (ids.length) item.split_ids = ids;
-    else if (!update && item.payer_id && item.payer_id !== meId) {
+    else if (!update && travellers) {
+      item.split_ids = [...new Set(travellers)];
+      item.split_from_ticket = true;
+    } else if (!update && item.payer_id && item.payer_id !== meId) {
       questions.push(`${r.payer} paid for ${label}. Who shares it? Until you say, nobody owes anything for it.`);
     }
 
@@ -253,14 +348,10 @@ export interface Money {
 
 /** Money between people from the model: {kind: gave|owes|paid_back, who, whom, amount_rupees}.
  *  "who gave whom", "who owes whom", "who paid whom back". Names must be trip members. */
-export function validateMoney(raw: any, members: Member[], meId?: string): { money: Money[]; questions: string[] } {
+export function validateMoney(raw: any, members: Member[], meId?: string, meName?: string): { money: Money[]; questions: string[] } {
   const money: Money[] = [];
   const questions: string[] = [];
-  const byName = new Map(members.map((m) => [m.name.toLowerCase(), m.id]));
-  const id = (n: unknown) => {
-    const s = String(n ?? "").trim().toLowerCase();
-    return (s === "i" || s === "me") && meId ? meId : byName.get(s);
-  };
+  const id = (n: unknown) => resolvePerson(n, members, meId, meName);
   for (const r of Array.isArray(raw?.money) ? raw.money.slice(0, 20) : []) {
     const who = id(r?.who), whom = id(r?.whom);
     const amount = paise(r?.amount_rupees);

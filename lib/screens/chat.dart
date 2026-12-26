@@ -362,9 +362,25 @@ class ChatScreenState extends State<ChatScreen> {
                     onPressed: () => setState(() => i['split_ids'] = _travellers(i)),
                   ),
                 )
-              else if (i['split_ids'] != null)
-                Text('Split between ${(i['split_ids'] as List).map((id) => widget.store.memberName(id)).join(', ')}',
-                    style: const TextStyle(color: C.muted)),
+              else if (i['split_ids'] != null && (i['split_ids'] as List).length > 1)
+                Row(children: [
+                  Expanded(
+                    child: Text(
+                      'Split between ${(i['split_ids'] as List).map((id) => widget.store.memberName(id)).join(', ')}, '
+                      '${rupees((i['amount_paise'] as int) ~/ (i['split_ids'] as List).length)} each'
+                      '${i['split_from_ticket'] == true ? ', as on the ticket' : ''}',
+                      style: const TextStyle(color: C.muted),
+                    ),
+                  ),
+                  // Someone may have paid for the others as a gift: one tap makes it yours alone.
+                  if (i['split_from_ticket'] == true)
+                    TextButton(
+                      onPressed: () => setState(() => i
+                        ..remove('split_ids')
+                        ..remove('split_from_ticket')),
+                      child: const Text('Don\'t split'),
+                    ),
+                ]),
               if (i['spent_on'] != null)
                 Text(
                     'Bought ${shortDate(DateTime.parse(i['spent_on']))}'
