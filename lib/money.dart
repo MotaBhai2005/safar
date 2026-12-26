@@ -484,3 +484,49 @@ class SpendFilter {
   }
   return (label: t.length > 80 ? t.substring(0, 80).trim() : t, paise: null);
 }
+
+/// The months a trip calendar shows: every month from the earliest of the trip's start and
+/// [first] (the first spending) to the latest of its end and [last], as the 1st of each.
+List<DateTime> calendarMonths(DateTime start, DateTime end, {DateTime? first, DateTime? last}) {
+  var a = _day(start), b = _day(end);
+  if (first != null && _day(first).isBefore(a)) a = _day(first);
+  if (last != null && _day(last).isAfter(b)) b = _day(last);
+  return [
+    for (var m = DateTime(a.year, a.month); !m.isAfter(DateTime(b.year, b.month)); m = DateTime(m.year, m.month + 1)) m,
+  ];
+}
+
+/// A month as calendar rows, Monday first: null pads the days outside it.
+List<List<DateTime?>> monthGrid(DateTime month) {
+  final first = DateTime(month.year, month.month);
+  final days = DateTime(month.year, month.month + 1, 0).day;
+  final cells = <DateTime?>[
+    for (var i = 1; i < first.weekday; i++) null,
+    for (var d = 1; d <= days; d++) DateTime(month.year, month.month, d),
+  ];
+  while (cells.length % 7 != 0) {
+    cells.add(null);
+  }
+  return [for (var i = 0; i < cells.length; i += 7) cells.sublist(i, i + 7)];
+}
+
+/// An amount short enough for a calendar cell: ₹450, ₹1.2k, ₹12k, ₹1.5L.
+String shortRupees(int paise) {
+  final r = paise / 100;
+  String trim(double v) => v >= 10 || v == v.roundToDouble() ? v.round().toString() : v.toStringAsFixed(1);
+  if (r >= 100000) return '₹${trim(r / 100000)}L';
+  if (r >= 1000) return '₹${trim(r / 1000)}k';
+  return '₹${r.round()}';
+}
+
+/// The day before or after [day] ([step] -1 or 1) that has spending, within [days]; null when
+/// there is none that way. Used to move between days on the Money tab.
+DateTime? stepDay(DateTime day, int step, Iterable<DateTime> days) {
+  final d = _day(day);
+  DateTime? best;
+  for (final x in days.map(_day)) {
+    if (step < 0 ? !x.isBefore(d) : !x.isAfter(d)) continue;
+    if (best == null || (step < 0 ? x.isAfter(best) : x.isBefore(best))) best = x;
+  }
+  return best;
+}

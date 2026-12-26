@@ -4,6 +4,7 @@ import 'package:share_plus/share_plus.dart';
 import '../data.dart';
 import '../money.dart';
 import '../theme.dart';
+import 'calendar.dart';
 import 'categories.dart';
 import 'charts.dart';
 import 'group.dart' show editSplit;
@@ -112,6 +113,71 @@ class _MoneyState extends State<MoneyScreen> {
             selected: filter.skipBefore,
             onSelected: (on) => setState(() => filter = filter.copyWith(skipBefore: on)),
           ),
+      ]),
+    );
+  }
+
+  /// The one day picked, when the date filter is a single day.
+  DateTime? get _oneDay {
+    final f = filter.from, t = filter.to;
+    if (f == null || t == null) return null;
+    return f.year == t.year && f.month == t.month && f.day == t.day ? f : null;
+  }
+
+  void _pickDay(DateTime? d) => setState(() =>
+      filter = d == null ? filter.copyWith(clearDates: true) : filter.copyWith(from: d, to: d));
+
+  Widget _calendar() {
+    final spent = <String, int>{};
+    for (final e in store.expenses) {
+      final k = TripCalendar.key_(DateTime.parse(e['spent_on']));
+      spent[k] = (spent[k] ?? 0) + (e['amount_paise'] as int);
+    }
+    final rolling = store.trip.budget > 0 ? store.rollingBudget : null;
+    return Panel(
+      child: TripCalendar(
+        start: store.trip.start,
+        end: store.trip.end,
+        spent: spent,
+        selected: _oneDay,
+        onPick: _pickDay,
+        allowance: rolling == null
+            ? null
+            : (day) {
+                final n = tripDay(day, store.trip.start, store.trip.end).order;
+                return n >= 1 && n <= rolling.length ? rolling[n - 1] : null;
+              },
+      ),
+    );
+  }
+
+  /// "‹ 27 Dec ›": steps to the day before or after that has spending.
+  Widget _dayStepper(DateTime day) {
+    final days = [
+      for (final e in store.expenses)
+        if (filter.copyWith(clearDates: true).shows(DateTime.parse(e['spent_on']), e['category'], store.trip.start))
+          DateTime.parse(e['spent_on']),
+    ];
+    final back = stepDay(day, -1, days), on = stepDay(day, 1, days);
+    DateTime local(DateTime d) => DateTime(d.year, d.month, d.day);
+    final n = tripDay(day, store.trip.start, store.trip.end);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(children: [
+        IconButton.outlined(
+          tooltip: back == null ? 'No earlier day with spending' : 'Back to ${shortDate(back)}',
+          onPressed: back == null ? null : () => _pickDay(local(back)),
+          icon: const Icon(Icons.chevron_left),
+        ),
+        Expanded(
+          child: Text('${shortDate(day)}  ·  ${n.label.split(',').first}',
+              textAlign: TextAlign.center, style: numerals(16)),
+        ),
+        IconButton.outlined(
+          tooltip: on == null ? 'No later day with spending' : 'On to ${shortDate(on)}',
+          onPressed: on == null ? null : () => _pickDay(local(on)),
+          icon: const Icon(Icons.chevron_right),
+        ),
       ]),
     );
   }
@@ -242,7 +308,15 @@ class _MoneyState extends State<MoneyScreen> {
               ),
             ]),
           ),
-        if (store.expenses.isNotEmpty) _filters(),
+        if (store.expenses.isNotEmpty) ...[
+          _filters(),
+          _heading('Calendar'),
+          const Text('Tap a day to see only its spending. Red is over the day\'s share.',
+              style: TextStyle(color: C.muted, fontSize: 13)),
+          const SizedBox(height: 8),
+          _calendar(),
+          if (_oneDay != null) _dayStepper(_oneDay!),
+        ],
         if (store.expenses.isEmpty) const Padding(padding: EdgeInsets.all(24),
             child: Text('Log an expense in Chat to see where money goes.', textAlign: TextAlign.center))
         else if (shown.isEmpty)

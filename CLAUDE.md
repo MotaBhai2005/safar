@@ -127,6 +127,9 @@ Copy is plain, sentence case, and buttons say what they do.
   A ticket outside the trip offers to widen its dates (`suggestTripDates`, at most 30 days).
 - Money tab filters (`SpendFilter`): day range, categories, leave out before the trip;
   combined. Totals, ring and entries follow them; the spending line always shows everything.
+- Calendar (`screens/calendar.dart`, `calendarMonths`/`monthGrid`/`stepDay` in money.dart): a
+  month grid on the Money tab with each day's spending, red over the day's carried-forward
+  share. Tapping a day sets the date filter to it; arrows step to the next day with spending.
 - Wishlist (`wishlist_items`, `screens/wishlist.dart`): per trip, one-line add ("rafting
   1500", `parseWish`). Ticking one off records it as today's expense (key `wish:<id>`,
   source manual) or just ticks it. Opens from Home and the trip menu.
