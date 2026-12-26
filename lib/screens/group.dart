@@ -326,7 +326,8 @@ class _SharedReviewState extends State<SharedReview> {
       Navigator.pop(context);
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(SnackBar(
-        duration: const Duration(seconds: 8),
+        duration: const Duration(seconds: 4),
+        persist: false,
         content: Text('$n ${n == 1 ? 'entry is' : 'entries are'} no longer shared.'),
         action: op == null ? null : SnackBarAction(label: 'Undo', onPressed: () => store.undo(op)),
       ));

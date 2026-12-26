@@ -87,7 +87,8 @@ void toastUndo(BuildContext context, String message, VoidCallback onUndo, {VoidC
   messenger
       .showSnackBar(SnackBar(
         content: Text(message),
-        duration: const Duration(seconds: 6),
+        duration: const Duration(seconds: 4),
+        persist: false, // with an action Flutter would keep it until tapped
         action: SnackBarAction(label: 'Undo', onPressed: () {
           undone = true;
           onUndo();
