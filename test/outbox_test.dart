@@ -56,4 +56,20 @@ void main() {
     expect(settlements.single['paid_on'], '2026-12-27');
     expect(settlements.single['kind'], 'gave');
   });
+
+  test('an amount changed by hand: a due stays open for what is unpaid, and clears when all is paid', () {
+    final expenses = <Map<String, dynamic>>[
+      {'id': 'e1', 'label': 'hotel', 'amount_paise': 200000,
+       'dues': [{'settled': false, 'total_paise': 200000, 'advance_paise': 50000, 'due_date': '2027-01-03'}]},
+    ];
+    applyOp({'id': 'o1', 'kind': 'edit', 'expense': 'e1', 'label': 'Hotel Snow View', 'paise': 220000,
+             'paid': 50000, 'due_date': '2027-01-03'}, expenses, []);
+    expect(expenses[0]['label'], 'Hotel Snow View');
+    expect(expenses[0]['amount_paise'], 220000);
+    final due = (expenses[0]['dues'] as List).single;
+    expect([due['total_paise'], due['advance_paise'], due['due_date'], due['settled']], [220000, 50000, '2027-01-03', false]);
+    applyOp({'id': 'o2', 'kind': 'edit', 'expense': 'e1', 'label': 'Hotel Snow View', 'paise': 220000,
+             'paid': 220000, 'due_date': '2027-01-03'}, expenses, []);
+    expect(expenses[0]['dues'], isEmpty);
+  });
 }

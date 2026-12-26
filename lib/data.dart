@@ -147,6 +147,7 @@ class TripStore extends ChangeNotifier {
         'split' => 'A split changed offline was not saved',
         'category' => 'A category changed offline was not saved',
         'delete_expense' => 'An entry deleted offline was not deleted',
+        'edit' => 'An amount changed offline was not saved',
         _ => 'A change made offline was not saved',
       };
 
@@ -168,6 +169,14 @@ class TripStore extends ChangeNotifier {
         await db.from('expenses').update({'category': op['category']}).eq('id', op['expense']);
       case 'delete_expense':
         await db.from('expenses').delete().eq('id', op['expense']);
+      case 'edit':
+        // The same update chat corrections use: dues are rebuilt from paid, splits kept.
+        final e = expenses.firstWhere((x) => x['id'] == op['expense'], orElse: () => const {});
+        await saveItems(trip.id, 'edit:${op['id']}', [
+          {'action': 'update', 'expense_id': op['expense'], 'label': op['label'],
+           'category': e['category'] ?? op['category'], 'amount_paise': op['paise'], 'paid_paise': op['paid'],
+           'due_date': op['due_date']},
+        ], 'manual', null);
     }
   }
 
@@ -399,6 +408,13 @@ class TripStore extends ChangeNotifier {
     await db.rpc('delete_category', params: {'p_name': name});
     await load();
   }
+
+  /// Changes an entry's label and amount by hand. [paid] is what is paid of it; less than
+  /// [paise] keeps a due open (with its date).
+  Future<bool> editExpense(Json expense, String label, int paise, int paid) => _change({
+        'kind': 'edit', 'expense': expense['id'], 'label': label, 'paise': paise, 'paid': paid,
+        'category': expense['category'], 'due_date': dueOf(expense)?['due_date'],
+      });
 
   Future<bool> deleteExpense(String id) => _change({'kind': 'delete_expense', 'expense': id});
 }

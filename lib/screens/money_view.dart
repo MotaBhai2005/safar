@@ -8,6 +8,7 @@ import 'calendar.dart';
 import 'categories.dart';
 import 'charts.dart';
 import 'group.dart' show editSplit;
+import 'journey.dart' show parseAmount;
 
 /// Charts, all entries and export, with filters that combine.
 class MoneyScreen extends StatefulWidget {
@@ -226,32 +227,121 @@ class _MoneyState extends State<MoneyScreen> {
         ),
       );
 
-  /// Category, or with others on the trip, who paid and who shares it.
+  /// Amount and name, category, or with others on the trip, who paid and who shares it.
   Future<void> _change(BuildContext context, Json e) async {
-    if (store.members.length < 2) return changeCategory(context, store, e);
     final pick = await showModalBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           ListTile(
+            leading: const Icon(Icons.edit_outlined),
+            title: const Text('Change amount or name'),
+            onTap: () => Navigator.pop(context, 'amount'),
+          ),
+          ListTile(
             leading: const Icon(Icons.category_outlined),
             title: const Text('Change category'),
             onTap: () => Navigator.pop(context, 'category'),
           ),
-          ListTile(
-            leading: const Icon(Icons.group_outlined),
-            title: const Text('Change who paid and who shares it'),
-            onTap: () => Navigator.pop(context, 'split'),
-          ),
+          if (store.members.length > 1)
+            ListTile(
+              leading: const Icon(Icons.group_outlined),
+              title: const Text('Change who paid and who shares it'),
+              onTap: () => Navigator.pop(context, 'split'),
+            ),
         ]),
       ),
     );
     if (!context.mounted) return;
-    if (pick == 'category') {
+    if (pick == 'amount') {
+      await _editAmount(context, e);
+    } else if (pick == 'category') {
       await changeCategory(context, store, e);
     } else if (pick == 'split') {
       await editSplit(context, store, e);
     }
+  }
+
+  /// Changes an entry's name and amount by hand. With a due still open, also what is paid so
+  /// far; paying it all closes the due.
+  Future<void> _editAmount(BuildContext context, Json e) async {
+    final open = TripStore.outstanding(e) > 0;
+    final amountNow = e['amount_paise'] as int;
+    final paidNow = open ? TripStore.dueOf(e)!['advance_paise'] as int : amountNow;
+    String plain(int p) => p % 100 == 0 ? '${p ~/ 100}' : (p / 100).toStringAsFixed(2);
+    final label = TextEditingController(text: e['label']);
+    final amount = TextEditingController(text: plain(amountNow));
+    final paid = TextEditingController(text: plain(paidNow));
+    String? error;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, set) => AlertDialog(
+          title: const Text('Change entry'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(
+              controller: label,
+              maxLength: 80,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(labelText: 'Name'),
+            ),
+            TextField(
+              controller: amount,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Amount', prefixText: '₹ '),
+            ),
+            if (open)
+              TextField(
+                controller: paid,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(labelText: 'Paid so far', prefixText: '₹ ',
+                    helperText: 'The rest stays due. Paying it all clears the due.'),
+              ),
+            if (error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(error!, style: const TextStyle(color: C.signal)),
+              ),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                final a = parseAmount(amount.text);
+                final p = open ? _paidAmount(paid.text) : a;
+                if (label.text.trim().isEmpty) return set(() => error = 'Give it a name.');
+                if (a == null) return set(() => error = 'Enter an amount above zero.');
+                if (p == null || p > a) return set(() => error = 'Paid so far can be 0 up to the amount.');
+                Navigator.pop(context, true);
+              },
+              child: const Text('Save changes'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+    final a = parseAmount(amount.text)!;
+    final p = open ? _paidAmount(paid.text)! : a;
+    final name = label.text.trim();
+    if (a == amountNow && p == paidNow && name == e['label']) return;
+    try {
+      final sent = await store.editExpense(e, name, a, p);
+      if (context.mounted) {
+        toast(context, sent ? '$name is now ${rupees(a)}.' : '$name changed on the phone. It is sent when you are online.');
+      }
+    } catch (err) {
+      if (context.mounted) toast(context, failMessage('Not changed', err));
+    }
+  }
+
+  /// Paid so far: zero is allowed.
+  static int? _paidAmount(String s) {
+    final t = s.replaceAll(',', '').trim();
+    if (t.isEmpty) return 0;
+    final v = double.tryParse(t);
+    return v == null || v < 0 || v > 10000000 ? null : (v * 100).round();
   }
 
   /// A group heading: what part of the trip, and what it came to.

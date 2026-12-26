@@ -134,7 +134,8 @@ String localMoneyId(String opId) => 'local:$opId';
 
 /// Shows a waiting change on the phone's copy of the trip, as the server will once it is sent.
 /// Kinds: due_paid {expense}; money {from, to, paise, money_kind, note}; delete_money {money};
-/// split {expense, payer, members}; category {expense, category}; delete_expense {expense}.
+/// split {expense, payer, members}; category {expense, category}; delete_expense {expense};
+/// edit {expense, label, paise, paid, due_date}: a new label and amount, and what is paid of it.
 void applyOp(Map<String, dynamic> op, List<Map<String, dynamic>> expenses, List<Map<String, dynamic>> settlements) {
   Map<String, dynamic>? expense() {
     for (final e in expenses) {
@@ -174,5 +175,15 @@ void applyOp(Map<String, dynamic> op, List<Map<String, dynamic>> expenses, List<
       expense()?['category'] = op['category'];
     case 'delete_expense':
       expenses.removeWhere((e) => e['id'] == op['expense']);
+    case 'edit':
+      final e = expense();
+      if (e != null) {
+        final amt = op['paise'] as int, paid = op['paid'] as int;
+        e['label'] = op['label'];
+        e['amount_paise'] = amt;
+        e['dues'] = [
+          if (paid < amt) {'total_paise': amt, 'advance_paise': paid, 'due_date': op['due_date'], 'settled': false},
+        ];
+      }
   }
 }

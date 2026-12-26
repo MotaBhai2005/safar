@@ -60,7 +60,8 @@ Copy is plain, sentence case, and buttons say what they do.
 - Each trip has a card colour (`trips.color`, 12 swatches in `tripColors`; text is ink or
   white by contrast). Null is the default yellow.
 - Categories: six built in, plus the user's own (`categories` table, per account). Any
-  expense's category can be changed after saving or in the preview. Renaming or deleting an
+  expense's category, name and amount can be changed after saving (Money tab, tap an entry;
+  `editExpense` sends a `save_items` update, so dues follow) or in the preview. Renaming or deleting an
   own category moves its expenses (`rename_category`, `delete_category`). `parse` offers the
   model the user's own categories too.
 - Entries on the Money tab are grouped: before the trip, each trip day, after the trip.
@@ -140,7 +141,7 @@ Copy is plain, sentence case, and buttons say what they do.
   preview are kept on the phone (SharedPreferences `chat_<trip>`), restored when the chat
   opens, and sent as HISTORY. Removed with the trip or the account.
 - Offline changes (`Outbox`, `applyOp` in queue.dart; `TripStore._change`): Mark paid, Record
-  money, deleting it, splits, categories and deleting entries work offline. They show on the
+  money, deleting it, splits, categories, amounts and deleting entries work offline. They show on the
   phone at once (money as "waiting to send"), wait per trip in order, and are sent on load and
   when the connection returns. Each is safe to resend (money by `save_money`'s key). One the
   server refuses is dropped and the user told. The trip bar shows how many wait.
