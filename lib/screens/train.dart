@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../data.dart';
 import '../geo.dart';
+import '../running.dart';
 import '../theme.dart';
 
 class TrainScreen extends StatefulWidget {
@@ -29,6 +30,32 @@ class _TrainState extends State<TrainScreen> {
   Point? me;
   String? locationProblem;
 
+  // Running late: from GPS and the clock against the timetable, on the phone. RailRadar is
+  // only the timetable; it is never asked for live running.
+  DateTime? lastFix;
+  Timer? tick; // re-checks the last position as time passes: a train held at a signal
+  DelayTracker? tracker;
+  List<TimedStop>? run; // the timetable of the run you are on, once known
+
+  String _hm(DateTime d) => '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+
+  List<Halt> get _timed => [
+        for (final (i, p) in _mapped)
+          (at: p, day: (_halts[i]['day'] as num?)?.toInt() ?? 1, arrival: _halts[i]['arrival'], departure: _halts[i]['departure']),
+      ];
+
+  /// Feeds the position and the time to the tracker; works out which day's run first.
+  void _track() {
+    if (me == null) return;
+    if (run == null) {
+      final r = inferRun(_timed, me!, DateTime.now());
+      if (r?.start == null) return;
+      run = timetable(r!.start!, _timed);
+      tracker = DelayTracker();
+    }
+    tracker!.feed(run!, me!, DateTime.now());
+  }
+
   @override
   void initState() {
     super.initState();
@@ -41,6 +68,7 @@ class _TrainState extends State<TrainScreen> {
   @override
   void dispose() {
     follow?.cancel();
+    tick?.cancel();
     number.dispose();
     super.dispose();
   }
@@ -71,7 +99,12 @@ class _TrainState extends State<TrainScreen> {
   Future<void> _toggleFollow() async {
     if (follow != null) {
       await follow!.cancel();
-      setState(() => follow = null);
+      tick?.cancel();
+      setState(() {
+        follow = null;
+        tracker = null;
+        run = null;
+      });
       return;
     }
     setState(() => locationProblem = null);
@@ -95,13 +128,20 @@ class _TrainState extends State<TrainScreen> {
       (p) {
         if (!mounted) return;
         final first = me == null;
-        setState(() => me = (lat: p.latitude, lng: p.longitude));
+        setState(() {
+          me = (lat: p.latitude, lng: p.longitude);
+          lastFix = DateTime.now();
+          _track();
+        });
         if (first) map.move(LatLng(p.latitude, p.longitude), 9);
       },
       onError: (Object e) {
         if (mounted) setState(() => locationProblem = 'Could not read your location: $e');
       },
     );
+    tick = Timer.periodic(const Duration(minutes: 5), (_) {
+      if (mounted) setState(_track);
+    });
     setState(() {});
   }
 
@@ -122,9 +162,25 @@ class _TrainState extends State<TrainScreen> {
     } else if (spot.next >= stops.length) {
       text = 'You have reached the end of this train\'s route.';
     } else {
+      final t = tracker, r = t?.shown;
       final h = _halts[stops[spot.next].$1];
-      final at = h['arrival'] == null ? '' : ' Due ${h['arrival']}, day ${h['day']}.';
-      text = 'Next stop: ${h['name']}, ${spot.kmToNext.round()} km away.$at';
+      final due = run == null ? null : (run![spot.next].arr ?? run![spot.next].dep);
+      final eta = r == null || run == null ? null : r.eta(run!, spot.next);
+      final stale = lastFix != null && DateTime.now().difference(lastFix!) > const Duration(minutes: 10);
+      final long = run == null ? null : stretchTime(run!, spot.next);
+      text = [
+        if (r != null)
+          t!.where == 'at'
+              ? 'Running ${r.words}, as of ${_hm(t.takenAt!)} at ${_halts[stops[r.atStop!].$1]['name']}.'
+              : 'Running about ${r.words}, as of ${_hm(t.takenAt!)}.'
+        else if (run != null)
+          'The delay shows at the next station'
+              '${long != null && long > longStretch ? ', or within 15 min on this long stretch' : ''}.',
+        'Next stop: ${h['name']}, ${spot.kmToNext.round()} km away.'
+            '${eta != null && due != null ? ' Expected ${_hm(eta)} (due ${_hm(due)}).' : (h['arrival'] == null ? '' : ' Due ${h['arrival']}, day ${h['day']}.')}',
+        if (stale) 'Last location ${DateTime.now().difference(lastFix!).inMinutes} min ago.',
+        if (r != null) 'From your location and the timetable. Updates at each station, and every 15 min on stretches over 1.5 hours.',
+      ].join('\n');
     }
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
@@ -204,6 +260,12 @@ class _TrainState extends State<TrainScreen> {
     final stops = _mapped;
     final spot = me == null ? null : locateOnRoute([for (final s in stops) s.$2], me!);
     final nextHalt = spot != null && spot.onRoute && spot.next < stops.length ? stops[spot.next].$1 : null;
+    final r = follow == null ? null : tracker?.shown;
+    final expected = <int, DateTime>{
+      if (r != null && run != null && spot != null)
+        for (var k = spot.next; k < stops.length; k++)
+          if (r.eta(run!, k) != null) stops[k].$1: r.eta(run!, k)!,
+    };
     return Column(children: [
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -234,7 +296,8 @@ class _TrainState extends State<TrainScreen> {
                 title: Text('${h['name']} (${h['code']})',
                     style: TextStyle(fontWeight: i == nextHalt ? FontWeight.w700 : FontWeight.w400)),
                 subtitle: Text('${i == nextHalt ? 'Next stop. ' : ''}'
-                    'Day ${h['day']}, arrives ${h['arrival'] ?? 'starts here'}'),
+                    'Day ${h['day']}, arrives ${h['arrival'] ?? 'starts here'}'
+                    '${expected[i] != null && h['arrival'] != null ? ', expected ${_hm(expected[i]!)}' : ''}'),
                 trailing: h['halt_minutes'] == null
                     ? null
                     : Chip(

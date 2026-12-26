@@ -89,6 +89,12 @@ Copy is plain, sentence case, and buttons say what they do.
   foreground service that rings when the station is about the lead away along the stored
   route. No RailRadar calls. `showWhenLocked` is deliberately off: it would expose the app
   on a locked phone.
+- Running late (`lib/running.dart`): GPS and the clock against the timetable, on the phone.
+  RailRadar gives only the static timetable; live status is deliberately not fetched (the
+  user's choice). `DelayTracker` sets the figure on arriving at and leaving each station, and
+  on stretches scheduled over 1.5 h every 15 min between them; otherwise it holds.
+  `inferRun` picks which day's run you are on. The train lookup shows it with expected times
+  per halt; the wake-me alarm moves its timetable alarm when the figure changes.
 - Share to Safar: `MainActivity.kt` takes ACTION_SEND (images, PDF, text), copies the file to
   the cache, and `lib/share_in.dart` hands it to the trip list, which asks which trip and
   sends it to that trip's chat. `parse` has a rule for payment screenshots (failed or

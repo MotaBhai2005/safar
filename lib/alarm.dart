@@ -10,6 +10,7 @@ import 'package:timezone/timezone.dart' as tz;
 import 'geo.dart';
 import 'money.dart';
 import 'reminders.dart';
+import 'running.dart';
 import 'wake.dart';
 
 /// The wake-me alarm (R13). Two ways to ring, so one failing still wakes you:
@@ -27,12 +28,16 @@ class Wake {
     required this.target,
     required this.arrives,
     required this.lead,
+    this.sched = const [],
   });
   final String station, train;
   final List<Point> stops; // from boarding to the end of the ride, in travel order
   final int target; // index in [stops] of the station to wake before
   final DateTime? arrives; // timetable arrival, if known
   final Duration lead;
+
+  /// The timetable for [stops] as dates and times, to work out how late the train runs.
+  final List<TimedStop> sched;
 
   DateTime? get ringsAt => arrives?.subtract(lead);
 
@@ -43,6 +48,7 @@ class Wake {
         'target': target,
         'arrives': arrives?.toIso8601String(),
         'lead': lead.inMinutes,
+        'sched': [for (final s in sched) [s.arr?.toIso8601String(), s.dep?.toIso8601String()]],
       };
 
   static Wake fromJson(Map<String, dynamic> j) => Wake(
@@ -52,6 +58,14 @@ class Wake {
         target: j['target'],
         arrives: j['arrives'] == null ? null : DateTime.parse(j['arrives']),
         lead: Duration(minutes: j['lead']),
+        sched: [
+          for (final (i, t) in ((j['sched'] as List?) ?? const []).indexed)
+            (
+              at: (lat: (j['stops'][i][0] as num).toDouble(), lng: (j['stops'][i][1] as num).toDouble()),
+              arr: t[0] == null ? null : DateTime.parse(t[0]),
+              dep: t[1] == null ? null : DateTime.parse(t[1]),
+            ),
+        ],
       );
 }
 
@@ -103,24 +117,47 @@ Future<String?> startWake(Wake w) async {
   await stopWake();
   final at = w.ringsAt;
   if (at != null && at.isAfter(DateTime.now())) {
-    final exact = await notifications
-            .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
-            ?.canScheduleExactNotifications() ??
-        false;
-    await notifications.zonedSchedule(
-      id: _id,
-      title: 'Wake up: ${w.station} soon',
-      body: 'Train ${w.train} is due at ${_hm(w.arrives!)} by the timetable.',
-      scheduledDate: tz.TZDateTime.from(at, tz.local),
-      notificationDetails: NotificationDetails(android: _ring),
-      // Without the exact-alarm permission Android may ring some minutes late; GPS still runs.
-      androidScheduleMode: exact ? AndroidScheduleMode.alarmClock : AndroidScheduleMode.inexactAllowWhileIdle,
-    );
+    await _schedule(at, 'Train ${w.train} is due at ${_hm(w.arrives!)} by the timetable.', w);
   }
   (await SharedPreferences.getInstance()).setString(_pref, jsonEncode(w.toJson()));
   wakeOn.value = w;
   _follow(w);
   return null;
+}
+
+DateTime? _ringAt; // when the timetable alarm is set to ring now
+DelayTracker? _delay; // the same rules as the train screen: stations, and long stretches
+
+Future<void> _schedule(DateTime at, String body, Wake w) async {
+  final exact = await notifications
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+          ?.canScheduleExactNotifications() ??
+      false;
+  // Same id: a new time replaces the old one.
+  await notifications.zonedSchedule(
+    id: _id,
+    title: 'Wake up: ${w.station} soon',
+    body: body,
+    scheduledDate: tz.TZDateTime.from(at, tz.local),
+    notificationDetails: NotificationDetails(android: _ring),
+    // Without the exact-alarm permission Android may ring some minutes late; GPS still runs.
+    androidScheduleMode: exact ? AndroidScheduleMode.alarmClock : AndroidScheduleMode.inexactAllowWhileIdle,
+  );
+  _ringAt = at;
+}
+
+/// Moves the timetable alarm to the expected arrival, so that if the app is closed later in
+/// the journey it still rings near the real time, not the printed one.
+Future<void> _followDelay(Wake w, Point me) async {
+  if (w.arrives == null || w.sched.length != w.stops.length) return;
+  final d = _delay ??= DelayTracker();
+  if (!d.feed(w.sched, me, DateTime.now())) return;
+  final r = d.shown!;
+  final at = w.arrives!.add(r.delay).subtract(w.lead);
+  if (!at.isAfter(DateTime.now().add(const Duration(minutes: 2)))) return;
+  if (_ringAt != null && at.difference(_ringAt!).abs() < const Duration(minutes: 5)) return;
+  await _schedule(at, 'Train ${w.train} is running ${r.words}. Expected at ${w.station} around '
+      '${_hm(w.arrives!.add(r.delay))}.', w);
 }
 
 void _follow(Wake w) {
@@ -140,7 +177,7 @@ void _follow(Wake w) {
   ).listen((p) async {
     final me = (lat: p.latitude, lng: p.longitude);
     final speed = p.speed > 0 ? p.speed * 3.6 : null;
-    if (!shouldWake(w.stops, me, w.target, speed, w.lead)) return;
+    if (!shouldWake(w.stops, me, w.target, speed, w.lead)) return _followDelay(w, me);
     final km = kmLeft(w.stops, me, w.target)!;
     await _gps?.cancel();
     _gps = null;
@@ -164,6 +201,8 @@ Future<void> stopWake() async {
   await _gps?.cancel();
   _gps = null;
   await notifications.cancel(id: _id);
+  _ringAt = null;
+  _delay = null;
   await _forget();
 }
 
