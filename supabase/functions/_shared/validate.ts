@@ -7,6 +7,29 @@ export const LEGS = ["going", "return", "local"];
 export interface Member { id: string; name: string }
 export interface Existing {
   id: string; label: string; amount_paise: number; spent_on: string;
+  /** What is paid so far: less than amount_paise while a due is open. */
+  paid_paise?: number;
+}
+
+/** Words that say a cost is shared or someone else is involved. */
+const SHARE_WORDS = /\b(split|share|shared|sharing|both|all of us|everyone|everybody|together|each|between|for us|with (him|her|them)|sab|sabka|sab ka|sabke|milke|dono|hum|ame|amara)\b/;
+/** Words that say something was bought before the trip. */
+const BEFORE_WORDS = /\b(before the trip|before trip|before leaving|trip se pehle|jane se pehle|pehle hi|already (booked|bought|paid)|booked (earlier|in advance|ahead))\b/;
+
+/** How a ride went, from clear words in its label, when the reader left it out. */
+const MODE_WORDS: [RegExp, string][] = [
+  [/\b(rapido bike|bike taxi|scooty|bike)\b/, "bike"],
+  [/\b(e-?rickshaw|rickshaw|toto|tuk ?tuk|auto)\b/, "auto"],
+  [/\b(cab|taxi|ola|uber|sumo|shared jeep)\b/, "taxi"],
+  [/\b(bus|volvo|redbus)\b/, "bus"],
+  [/\b(train|irctc|rajdhani|shatabdi|vande bharat)\b/, "train"],
+  [/\b(flight|indigo|air india|akasa|spicejet)\b/, "flight"],
+  [/\bmetro\b/, "metro"],
+  [/\b(boat|ferry|shikara)\b/, "boat"],
+];
+export function guessMode(label: string): string | undefined {
+  const l = label.toLowerCase();
+  return MODE_WORDS.find(([re]) => re.test(l))?.[1];
 }
 export interface Item {
   action: "add" | "update";
@@ -163,9 +186,18 @@ export function validate(
     past?: Record<string, string>;
     /** The recorder's own name (profile), to know them on a ticket. */
     meName?: string;
+    /** The typed message, when there is no file: what the reader says must be in it. */
+    text?: string;
   } = {},
 ): { items: Item[]; questions: string[] } {
-  const { meId, past = {}, meName } = opts;
+  const { meId, past = {}, meName, text } = opts;
+  // In a typed message, people and splits must come from its words: a member's name or a
+  // word for sharing. Otherwise a split or payer from the reader is dropped (never assumed).
+  const said = text === undefined ? undefined : text.toLowerCase();
+  const peopleSaid = said === undefined || SHARE_WORDS.test(said) ||
+    members.some((m) => m.id !== meId && nameWords(m.name).some((w) => w.length > 1 && new RegExp(`\\b${w}`).test(said))) ||
+    (!!meName && nameWords(meName).some((w) => w.length > 1 && new RegExp(`\\b${w}`).test(said)));
+  const beforeSaid = said !== undefined && BEFORE_WORDS.test(said);
   const allowed = new Set([...CATEGORIES, ...ownCategories]);
   const questions: string[] = Array.isArray(raw?.questions)
     ? raw.questions.filter((q: unknown) => typeof q === "string").slice(0, 5)
@@ -173,7 +205,7 @@ export function validate(
   const items: Item[] = [];
   const who = (n: unknown) => resolvePerson(n, members, meId, meName);
 
-  for (const r of Array.isArray(raw?.items) ? raw.items.slice(0, 50) : []) {
+  for (let r of Array.isArray(raw?.items) ? raw.items.slice(0, 50) : []) {
     const label = typeof r?.label === "string" ? r.label.trim().slice(0, 80) : "";
     const amount = paise(r?.total_rupees);
     if (!label || !amount) {
@@ -185,7 +217,12 @@ export function validate(
       questions.push(`I could not find the entry to change for ${label}. Which one is it?`);
       continue;
     }
-    const paid = r.paid_rupees === undefined || r.paid_rupees === null ? amount : paise(r.paid_rupees);
+    let paid = r.paid_rupees === undefined || r.paid_rupees === null ? amount : paise(r.paid_rupees);
+    // A correction of a fully paid entry ("the auto was 120, not 150") may carry the old total
+    // as what was paid. It was paid in full, so it still is.
+    const prev = update ? existing.find((e) => e.id === r.expense_id) : undefined;
+    if (prev && paid !== null && paid > amount && (prev.paid_paise ?? prev.amount_paise) >= prev.amount_paise &&
+        paid === prev.amount_paise) paid = amount;
     if (paid === null || paid > amount) {
       questions.push(`How much have you already paid for ${label}?`);
       continue;
@@ -209,12 +246,17 @@ export function validate(
     // date means the day before the trip starts (or today, if that is still earlier).
     if (isDate(r.spent_on) && r.spent_on <= today && r.spent_on >= addDays(today, -366)) {
       item.spent_on = r.spent_on;
-    } else if (r.before_trip === true && tripStart && isDate(tripStart)) {
+    } else if ((r.before_trip === true || (beforeSaid && !update)) && tripStart && isDate(tripStart)) {
       const dayBefore = addDays(tripStart, -1);
       item.spent_on = dayBefore < today ? dayBefore : today;
     }
 
     const place = (v: unknown) => typeof v === "string" && v.trim() ? v.trim().slice(0, 60) : undefined;
+    // A new travel entry with no mode: take it from the label when the words are clear.
+    if (!update && !(typeof r.mode === "string" && MODES.includes(r.mode)) && item.category === "travel") {
+      const m = guessMode(label);
+      if (m) r = { ...r, mode: m };
+    }
     if (typeof r.mode === "string" && MODES.includes(r.mode)) {
       item.mode = r.mode;
       // Travel dates: within a year either side of today, arrival not before departure.
@@ -260,6 +302,12 @@ export function validate(
     const ref = String(r.booking_ref ?? "").replace(/[\s-]/g, "").toUpperCase();
     if (/^[A-Z0-9]{4,20}$/.test(ref)) item.booking_ref = ref;
 
+    if (typeof r.payer === "string" && r.payer && !peopleSaid && who(r.payer) !== meId) {
+      r = { ...r, payer: undefined }; // a payer the message never named
+    }
+    if (!peopleSaid && Array.isArray(r.split_between) && r.split_between.length) {
+      r = { ...r, split_between: undefined }; // a split the message never stated
+    }
     if (typeof r.payer === "string" && r.payer) {
       const id = who(r.payer);
       if (id) item.payer_id = id;
@@ -378,4 +426,29 @@ export function validateMoney(raw: any, members: Member[], meId?: string, meName
     else questions.push(`Was that money given, owed or paid back?`);
   }
   return { money, questions };
+}
+
+/** How the traveller files each label: the category used most often for it, the newest
+ *  breaking a tie, so one odd filing does not change it. [rows] are newest first. Up to [max]
+ *  labels, the most recently used first. */
+export function pastCategories(rows: { label: unknown; category: unknown }[], max = 60): Record<string, string> {
+  const counts = new Map<string, Map<string, number>>(); // label -> category -> uses, newest first
+  for (const r of rows) {
+    const k = String(r.label ?? "").trim().toLowerCase();
+    const c = String(r.category ?? "");
+    if (!k || !c) continue;
+    if (!counts.has(k)) {
+      if (counts.size >= max) continue;
+      counts.set(k, new Map());
+    }
+    const m = counts.get(k)!;
+    m.set(c, (m.get(c) ?? 0) + 1);
+  }
+  const out: Record<string, string> = {};
+  for (const [k, m] of counts) {
+    let best = "", n = 0;
+    for (const [c, uses] of m) if (uses > n) [best, n] = [c, uses]; // Map keeps first-seen (newest) order
+    out[k] = best;
+  }
+  return out;
 }

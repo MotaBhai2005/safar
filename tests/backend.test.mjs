@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { matchPassenger, nameScore, validate, validateMoney, validatePlans } from "../supabase/functions/_shared/validate.ts";
+import { guessMode, matchPassenger, pastCategories, nameScore, validate, validateMoney, validatePlans } from "../supabase/functions/_shared/validate.ts";
 import { toHalts } from "../supabase/functions/_shared/train.ts";
 
 const sql = (f) => readFileSync(new URL(`../supabase/migrations/${f}`, import.meta.url), "utf8");
@@ -679,4 +679,69 @@ test("save_items keeps passengers and booking ref; wishlist is the owner's only"
   assert.equal((await db.query(`select expense_id from wishlist_items where id=$1`, [w])).rows[0].expense_id, null);
   await db.query(`delete from trips where id=$1`, [trip]);
   assert.equal((await db.query(`select * from wishlist_items`)).rows.length, 0);
+});
+
+test("found in the live run: corrections of paid entries, and rides with no mode", () => {
+  const members = [{ id: "m1", name: "Me" }];
+  const existing = [
+    { id: "e1", label: "auto", amount_paise: 15000, spent_on: "2026-12-27", paid_paise: 15000 },
+    { id: "e2", label: "hotel", amount_paise: 200000, spent_on: "2026-12-27", paid_paise: 50000 },
+  ];
+  const out = validate({ questions: [], items: [
+    // The reader copied the old total as paid: it was paid in full, so it still is.
+    { expense_id: "e1", label: "auto", category: "travel", total_rupees: 120, paid_rupees: 150 },
+    // With a due still open, paying more than the new total is a real question.
+    { expense_id: "e2", label: "hotel", category: "stay", total_rupees: 400, paid_rupees: 500 },
+    { label: "cab", category: "travel", total_rupees: 400 },
+    { label: "jeep safari", category: "tickets", total_rupees: 3000 },
+    { label: "petrol", category: "travel", total_rupees: 500 },
+  ] }, members, existing, "2026-12-27", undefined, [], undefined, { meId: "m1" });
+  assert.deepEqual([out.items[0].amount_paise, out.items[0].paid_paise], [12000, 12000]);
+  assert.equal(out.items.length, 4); // the hotel asks instead
+  assert.match(out.questions[0], /already paid for hotel/);
+  assert.equal(out.items[1].mode, "taxi");
+  assert.equal(out.items[2].mode, undefined); // a safari is not a ride
+  assert.equal(out.items[3].mode, undefined); // petrol: travel, but no ride words
+  assert.equal(guessMode("Rapido bike to station"), "bike");
+  assert.equal(guessMode("e-rickshaw"), "auto");
+  assert.equal(guessMode("Ola to airport"), "taxi");
+  assert.equal(guessMode("autograph book"), undefined);
+});
+
+test("past categories: the most used for a label wins, the newest breaks a tie", () => {
+  const rows = [ // newest first
+    { label: "Water bottle", category: "hygiene" },
+    { label: "water bottle", category: "food" },
+    { label: "Water Bottle ", category: "food" },
+    { label: "chai", category: "other" },
+    { label: "chai", category: "food" },
+    { label: "", category: "food" },
+  ];
+  assert.deepEqual(pastCategories(rows), { "water bottle": "food", chai: "other" });
+  assert.deepEqual(Object.keys(pastCategories(rows, 1)), ["water bottle"]);
+});
+
+test("typed messages: a split or payer the words never state is dropped; before the trip is kept", () => {
+  const members = [{ id: "m1", name: "Me" }, { id: "m2", name: "Kiran" }, { id: "m3", name: "Asha Rao" }];
+  const run = (text, item) => validate({ questions: [], items: [item] }, members, [], "2026-12-27",
+    "2026-12-26", [], "2026-12-31", { meId: "m1", meName: "Rudra Samantaray", text });
+  // Live run: the reader split this between everyone and lost "before the trip".
+  const t = run("booked the train tickets before the trip for 3600", {
+    label: "train tickets", category: "travel", total_rupees: 3600, mode: "train",
+    payer: "Kiran", split_between: ["Me", "Kiran", "Asha Rao"],
+  }).items[0];
+  assert.equal(t.split_ids, undefined);
+  assert.equal(t.payer_id, undefined);
+  assert.equal(t.spent_on, "2026-12-25");
+  // Said in words: kept.
+  assert.deepEqual(run("dinner 840 split with Kiran", { label: "dinner", category: "food", total_rupees: 840,
+    split_between: ["Me", "Kiran"] }).items[0].split_ids, ["m1", "m2"]);
+  assert.deepEqual(run("momos 600 for all of us", { label: "momos", category: "food", total_rupees: 600,
+    split_between: ["Me", "Kiran", "Asha Rao"] }).items[0].split_ids, ["m1", "m2", "m3"]);
+  assert.equal(run("Asha paid 300 auto", { label: "auto", category: "travel", total_rupees: 300, payer: "Asha Rao" })
+    .items[0].payer_id, "m3");
+  // A bill or ticket (no typed text) keeps what the reader found on it.
+  const bill = validate({ questions: [], items: [{ label: "dinner", category: "food", total_rupees: 900, split_between: ["Me", "Kiran"] }] },
+    members, [], "2026-12-27", undefined, [], undefined, { meId: "m1" });
+  assert.deepEqual(bill.items[0].split_ids, ["m1", "m2"]);
 });

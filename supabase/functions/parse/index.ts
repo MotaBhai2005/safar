@@ -1,6 +1,6 @@
 import { encodeBase64 } from "jsr:@std/encoding@1/base64";
 import { json, serve } from "../_shared/http.ts";
-import { CATEGORIES, LEGS, MODES, validate, validateMoney, validatePlans } from "../_shared/validate.ts";
+import { CATEGORIES, LEGS, MODES, pastCategories, validate, validateMoney, validatePlans } from "../_shared/validate.ts";
 
 const MODEL = Deno.env.get("GEMINI_MODEL") ?? "gemini-3.5-flash-lite";
 // JSON Schema for `responseJsonSchema`. The older `responseSchema` option silently dropped
@@ -87,7 +87,8 @@ Safar, an Indian travel expense app, and return structured JSON. You only read a
 The app does all maths, checks every field, and saves nothing until the traveller taps Save.
 
 INPUT BLOCKS
-- TODAY, TRIP: the date now (IST) and the trip's first and last days.
+- TODAY, TRIP: the date now (IST) and the trip's first and last days. NEXT and LAST give
+  the date of each weekday in the coming 7 days and the 7 days just gone.
 - MEMBERS: the people on this trip. "Me" is the traveller writing; ME_NAME is their real name.
 - SAVED: entries already saved, newest first, with expense_id. DRAFT / DRAFT_MONEY /
   DRAFT_PLAN: the preview on screen, not saved yet.
@@ -99,7 +100,8 @@ STEP 1. DECIDE WHAT THE MESSAGE ASKS FOR. It can ask for several at once.
 a. New spending (typed, a bill, a ticket, a payment screenshot): items with no expense_id.
 b. A change to something SAVED: "hotel was 2200 not 2000", "chai was food", "paid the rest
    of the hotel", "the auto was 120, not 150". Return that entry with its expense_id and
-   ALL its fields, changed ones updated. Paid in full: leave out paid_rupees and due_date.
+   ALL its fields, changed ones updated (paid_rupees only if it had one or the message gives
+   one). Paid in full: leave out paid_rupees and due_date.
 c. A change to the DRAFT: "make it 450", "add lunch 300 too", "split it with Kiran". Return
    the WHOLE draft (and the whole DRAFT_MONEY in money, if given) with the change applied.
 d. Money between people, nothing bought: money. "I gave Kiran 500" is gave (who Me, whom
@@ -108,8 +110,10 @@ d. Money between people, nothing bought: money. "I gave Kiran 500" is gave (who 
    gave (who Asha, whom Me).
 e. Plans for trip days, nothing bought: day_plans.
 f. Unclear, a greeting, or a question to you: no items; put one short reply in questions.
-Pick b over a when the message clearly means a SAVED entry ("the hotel", "that auto").
-Pick c over a when a DRAFT is shown and the message fits it.
+Pick b only when the message says something was wrong or changed ("was", "not", "actually",
+"change", "galat", "nahi tha", "paid the rest"). A message that only names a thing and an
+amount ("auto 150", "dedh sau ka auto") is NEW spending, even when SAVED has the same label:
+people take many autos. Pick c over a when a DRAFT is shown and the message fits it.
 
 STEP 2. EXTRACT ONLY WHAT IS THERE
 - Use only the MESSAGE and the attached file. HISTORY only explains words like "that",
@@ -133,15 +137,18 @@ MONEY WORDS
 DATES (from TODAY, YYYY-MM-DD)
 - "today/aaj": TODAY. "yesterday/kal" in the past tense ("kal kharida", "spent yesterday"):
   TODAY minus 1. "tomorrow/kal" for a due date or plan: TODAY plus 1. "parso": plus or
-  minus 2 by tense. "Sunday": the next Sunday after TODAY for dues and plans, the last one
-  for spending.
+  minus 2 by tense.
+- A weekday for a due date or a plan ("rest Sunday", "pay on Friday") is its date in NEXT,
+  never TODAY, even when TODAY is that weekday. A weekday for spending ("bought on Friday")
+  is its date in LAST.
 - spent_on only when the day it was paid is not TODAY. before_trip: true only when it says it
   was bought before the trip and gives no day.
 
 CATEGORIES
-- One of the given categories. Same or similar labels as in PAST get PAST's category. The
-  traveller's own categories fit their things best ("puja" for flowers, camphor, prasad).
-- Typical: food (meals, chai, snacks, water, dhaba, Swiggy), stay (hotel, homestay,
+- One of the given categories. The same or a very similar label in PAST gets PAST's
+  category. Use one of the traveller's own categories (after "other") only when the thing
+  plainly belongs to it ("puja" for flowers, camphor, prasad); otherwise a built-in one.
+- Typical: food (meals, chai, snacks, drinking water, paani, dhaba, Swiggy), stay (hotel, homestay,
   dharamshala, OYO), travel (rides, fuel, tolls, parking), tickets (entry, darshan, museum,
   activity, rafting), shopping (clothes, souvenirs, gifts). Unsure: other.
 
@@ -174,7 +181,7 @@ TICKETS (train, bus, flight, ferry; IRCTC, redBus, airline e-tickets)
   the travellers named on it by itself.
 
 RIDES typed in chat
-- A ride or ticket to travel gets mode: cab, Ola, Uber, Rapido car, shared jeep or Sumo are
+- Every ride or ticket to travel gets mode, even in a short message ("shared a cab 400"): cab, Ola, Uber, Rapido car, shared jeep or Sumo are
   taxi; rickshaw and e-rickshaw are auto; Rapido bike is bike. from_place and to_place when
   named. leg only when said ("return", "going back", "wapas", "on the way there", "local").
 - "booked on 2 Dec, train on 17 Dec, reaches 18th" gives spent_on 2 Dec, travel_date 17 Dec,
@@ -202,18 +209,14 @@ serve(async (req, db, userId) => {
   const [{ data: trip }, { data: members }, { data: rows }, { data: own }] = await Promise.all([
     db.from("trips").select("start_date,end_date,budget_paise").eq("id", trip_id).maybeSingle(),
     db.from("members").select("id,name,user_id").eq("trip_id", trip_id),
-    db.from("expenses").select("id,label,category,amount_paise,spent_on,dues(advance_paise,due_date,settled)")
+    db.from("expenses").select("id,label,category,amount_paise,spent_on,mode,from_place,to_place,dues(advance_paise,due_date,settled)")
       .eq("trip_id", trip_id).order("created_at", { ascending: false }).limit(30),
     db.from("categories").select("name").order("created_at").limit(40),
   ]);
   // Labels filed before, on any of the traveller's trips (row security keeps it to theirs).
   const { data: filed } = await db.from("expenses").select("label,category")
     .order("created_at", { ascending: false }).limit(300);
-  const past: Record<string, string> = {};
-  for (const e of filed ?? []) {
-    const k = String(e.label).trim().toLowerCase();
-    if (!(k in past) && Object.keys(past).length < 60) past[k] = e.category; // newest wins
-  }
+  const past = pastCategories(filed ?? []);
   // The last few chat lines, to resolve "that one". Plain text, capped.
   const said = (Array.isArray(history) ? history.slice(-8) : [])
     .filter((h: any) => typeof h?.text === "string")
@@ -234,19 +237,34 @@ serve(async (req, db, userId) => {
   const now = new Date(Date.now() + 5.5 * 3600_000); // IST
   const today = now.toISOString().slice(0, 10);
   const weekday = now.toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
-  const saved = (rows ?? []).map((e: any) => {
+  const openDue = (e: any) => {
     const due = Array.isArray(e.dues) ? e.dues[0] : e.dues;
+    return due && !due.settled ? due : undefined;
+  };
+  // Fully paid entries carry no paid_rupees, so a correction does not copy an old total as paid.
+  const saved = (rows ?? []).map((e: any) => {
+    const due = openDue(e);
     return {
-      expense_id: e.id, label: e.label, category: e.category,
+      expense_id: e.id, label: e.label, category: e.category, spent_on: e.spent_on,
       total_rupees: e.amount_paise / 100,
-      paid_rupees: due && !due.settled ? due.advance_paise / 100 : e.amount_paise / 100,
-      due_date: due?.due_date ?? undefined,
+      ...(due ? { paid_rupees: due.advance_paise / 100, due_date: due.due_date ?? undefined } : {}),
+      ...(e.mode ? { mode: e.mode } : {}),
+      ...(e.from_place ? { from_place: e.from_place } : {}),
+      ...(e.to_place ? { to_place: e.to_place } : {}),
     };
   });
+  // The dates of the coming week and the one just gone, so day names need no arithmetic.
+  const names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const dayOf = (n: number) => new Date(Date.parse(today) + n * 86_400_000);
+  const next: Record<string, string> = {}, last: Record<string, string> = {};
+  for (let n = 1; n <= 7; n++) next[names[dayOf(n).getUTCDay()]] = dayOf(n).toISOString().slice(0, 10);
+  for (let n = 1; n <= 7; n++) last[names[dayOf(-n).getUTCDay()]] = dayOf(-n).toISOString().slice(0, 10);
 
   const parts: unknown[] = [{
     text: [
       `TODAY: ${today} (${weekday})`,
+      `NEXT: ${JSON.stringify(next)}`,
+      `LAST: ${JSON.stringify(last)}`,
       `TRIP: ${trip.start_date} to ${trip.end_date}`,
       `MEMBERS: ${JSON.stringify(members.map((m: any) => m.name))}`,
       meName ? `ME_NAME: ${JSON.stringify(meName)}` : "",
@@ -306,8 +324,10 @@ serve(async (req, db, userId) => {
   }
   const existing = (rows ?? []).map((e: any) => ({
     id: e.id, label: e.label, amount_paise: e.amount_paise, spent_on: e.spent_on,
+    paid_paise: openDue(e)?.advance_paise ?? e.amount_paise,
   }));
-  const checked = validate(raw, members, existing, today, trip.start_date, ownCategories, trip.end_date, { meId, past, meName });
+  const checked = validate(raw, members, existing, today, trip.start_date, ownCategories, trip.end_date,
+    { meId, past, meName, text: file_path ? undefined : (text ? String(text) : undefined) });
   const plan = validatePlans(raw, trip.start_date, trip.end_date);
   const money = validateMoney(raw, members, meId, meName);
   return json({

@@ -156,5 +156,7 @@ finder, R18 SOS, PDF export. Tables `bookings`, `reminders`, `checklist_items` a
 
 - A message read later is dated the day it is saved, not the day it was typed.
 - T13's 30 messages are in `tests/parse_samples.json`; `tests/parse_eval.mjs` runs them
-  against the live `parse` (your login, a throwaway trip). Text only: add bills and tickets.
+  against the live `parse` (your login, a throwaway trip). 30 of 30 passed on 2026-12-27.
+  Text only: add bills and tickets. In typed messages `validate.ts` drops a split or payer
+  the words never name, and takes "before the trip" from the words too.
 - Mark-paid on dues and splits needs a connection.
