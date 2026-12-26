@@ -133,6 +133,9 @@ Copy is plain, sentence case, and buttons say what they do.
 - Main menu: a drawer on the trip list (trips, categories, documents, profile, sign out,
   delete account). `CategoriesScreen` manages categories for every trip. `ProfileScreen`:
   name (auth `full_name`, also used to find you on tickets), password, totals.
+- Chat memory (`ChatMemory` in queue.dart): each trip's last 60 chat lines and its unsaved
+  preview are kept on the phone (SharedPreferences `chat_<trip>`), restored when the chat
+  opens, and sent as HISTORY. Removed with the trip or the account.
 - Unsaved bills: chat removes a bill's upload when it gives no preview, fails, or is
   discarded. Nightly, `cleanup-bills` removes any bill no expense points at after 7 days
   (`orphan_bills`), for uploads the phone could not delete.
@@ -151,7 +154,6 @@ finder, R18 SOS, PDF export. Tables `bookings`, `reminders`, `checklist_items` a
 
 ## Known gaps to fix
 
-- An unsaved preview is lost if the trip screen or app is closed. Persist it.
 - A message read later is dated the day it is saved, not the day it was typed.
 - T13's 30 messages are in `tests/parse_samples.json`; `tests/parse_eval.mjs` runs them
   against the live `parse` (your login, a throwaway trip). Text only: add bills and tickets.

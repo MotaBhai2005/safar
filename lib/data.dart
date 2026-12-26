@@ -373,6 +373,7 @@ Future<void> deleteTrip(Trip trip) async {
   }
   await prefs.remove('queue_${trip.id}');
   await prefs.remove('trip_${trip.id}');
+  await prefs.remove('chat_${trip.id}'); // its chat lines and unsaved preview (ChatMemory)
   // The journal is only on this phone, so it goes with the trip.
   await Journal.wipeTrip(trip.id);
 }

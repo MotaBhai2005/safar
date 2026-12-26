@@ -33,6 +33,13 @@ class Draft {
 
   /// Money between people: from_member, to_member, amount_paise, kind, note.
   List<Json> money;
+
+  Json toJson() => {'key': key, 'items': items, 'source': source, 'file': filePath, 'plans': plans, 'money': money};
+
+  static Draft fromJson(Json j) {
+    List<Json> rows(Object? v) => [for (final r in (v as List? ?? const [])) Map<String, dynamic>.from(r as Map)];
+    return Draft(j['key'], rows(j['items']), j['source'], j['file'], rows(j['plans']), rows(j['money']));
+  }
 }
 
 
@@ -40,6 +47,8 @@ const _effort = ['', 'light', 'normal', 'heavy'];
 
 class ChatScreenState extends State<ChatScreen> {
   late final queue = Queue(widget.store.trip.id);
+  late final memory = ChatMemory(widget.store.trip.id);
+  bool restored = false;
   final input = TextEditingController();
   final log = <(bool mine, String text)>[];
   Draft? draft;
@@ -50,8 +59,34 @@ class ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    _restore();
+  }
+
+  /// Brings back the chat and any unsaved preview from last time, then reads what is queued.
+  Future<void> _restore() async {
+    final m = await memory.load();
+    if (!mounted) return;
+    setState(() {
+      log.insertAll(0, m.log);
+      if (m.draft != null && draft == null) {
+        try {
+          draft = Draft.fromJson(m.draft!);
+        } catch (e) {
+          debugPrint('old preview not restored: $e');
+        }
+      }
+      restored = true;
+    });
+    if (draft != null) widget.onDraft(true);
     net = Connectivity().onConnectivityChanged.listen((_) => _drain());
     _drain();
+  }
+
+  /// Every change to the chat or the preview is kept on the phone (see [ChatMemory]).
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    if (restored) unawaited(memory.save(log, draft?.toJson()));
   }
 
   @override
