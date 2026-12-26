@@ -410,6 +410,16 @@ Future<String> uploadBill(File file, String key) async {
   return path;
 }
 
+/// Removes an uploaded bill that will not be saved with an expense. Best effort: a failure
+/// only leaves the file in storage, so it is logged, not shown.
+Future<void> removeBill(String path) async {
+  try {
+    await db.storage.from('bills').remove([path]);
+  } catch (e) {
+    debugPrint('bill left in storage: $path: $e');
+  }
+}
+
 Future<void> saveItems(String tripId, String key, List<Json> items, String source, String? filePath) =>
     db.rpc('save_items', params: {
       'p_trip': tripId, 'p_key': key, 'p_items': items, 'p_source': source, 'p_file': filePath,

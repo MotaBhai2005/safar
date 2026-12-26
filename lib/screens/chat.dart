@@ -118,6 +118,8 @@ class ChatScreenState extends State<ChatScreen> {
           for (final q in res['questions'] as List) {
             _say(q);
           }
+          // A bill with nothing to preview is never saved, so its upload goes.
+          if (path != null && items.isEmpty && plans.isEmpty && money.isEmpty) unawaited(removeBill(path));
           if (items.isNotEmpty || plans.isNotEmpty || money.isNotEmpty) {
             setState(() {
               if (draft == null) {
@@ -137,6 +139,8 @@ class ChatScreenState extends State<ChatScreen> {
           }
           if (m.file != null) unawaited(File(m.file!).delete().catchError((_) => File(m.file!)));
         } on ServerError catch (e) {
+          // The next try uploads it again, so this copy is not needed either way.
+          if (path != null) unawaited(removeBill(path));
           // Busy or over the limit: keep it for later. Bad input: drop it.
           if (e.status == 429 || e.status >= 500) {
             if (mounted) _say('${e.message} Your message is kept.');
@@ -146,6 +150,7 @@ class ChatScreenState extends State<ChatScreen> {
           if (mounted) _say(e.message);
         } catch (e) {
           debugPrint('queued: $e');
+          if (path != null) unawaited(removeBill(path));
           if (mounted) _say('No connection. Saved on this phone, I will read it when you are back online.');
           break;
         }
@@ -324,6 +329,7 @@ class ChatScreenState extends State<ChatScreen> {
             Row(mainAxisAlignment: MainAxisAlignment.end, children: [
               TextButton(
                   onPressed: () {
+                    if (d.filePath != null) unawaited(removeBill(d.filePath!));
                     _setDraft(null);
                     _drain();
                   },

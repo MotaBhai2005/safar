@@ -8,9 +8,9 @@ Full requirements (R1-R19) and tasks (T01-T33) are in `docs/SPEC.md`.
 
 - The Dart code has **never been compiled or run**. It was written without a Flutter SDK.
 - SQL migrations, `validate.ts` and `train.ts` pass the tests in `tests/`.
-- The three Edge Function entry points have never been run or type-checked.
-- No call to Gemini or RailRadar has been made. Verify model name, request and response
-  shapes against their current docs.
+- The Edge Functions pass `deno check` (2026-12-26, `npx deno@2.5.6 check`); none has been run.
+- `parse`'s model (`gemini-3.5-flash-lite`), `responseJsonSchema` and `thinkingLevel` match
+  Gemini's docs (checked 2026-12-26). Verify RailRadar's shapes against its docs.
 - Package versions in `pubspec.yaml` are not verified against pub.dev.
 
 ## First job
@@ -129,4 +129,5 @@ finder, R18 SOS, PDF export. Tables `bookings`, `reminders`, `checklist_items` a
 - A message read later is dated the day it is saved, not the day it was typed.
 - Parsing needs the 30 sample messages from T13.
 - Mark-paid on dues and splits needs a connection.
-- A bill that fails to parse stays in storage; add cleanup.
+- Chat removes a bill's upload when it gives no preview, fails, or is discarded. One uploaded
+  just before the connection drops can still stay in storage.
